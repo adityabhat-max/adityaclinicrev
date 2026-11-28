@@ -7,6 +7,7 @@ import ThemeToggle from "./ThemeToggle";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { personKey, rosterPeople, type RosterPerson } from "@/lib/targets";
 import type { Role } from "@/lib/auth";
+import { NO_SALES_OWNER } from "@/lib/report";
 
 interface Line {
   sale_date: string; item_type: string; item_name: string | null; center_name: string; sold_by: string | null;
@@ -22,7 +23,7 @@ interface Info {
 }
 interface Split {
   id: number; invoice_no: string; client_name: string | null; from_center: string; from_seller: string | null;
-  to_center_name: string; to_person: string; invoice_total: number; note: string | null;
+  to_center_name: string; to_person: string; invoice_total: number; share: number; note: string | null;
   created_by: string; created_at: string; cancelled_by: string | null; cancelled_at: string | null; cancel_reason: string | null;
 }
 
@@ -33,7 +34,7 @@ const when = (ts: string) =>
 const centerName = (zenoti: string) => CENTERS.find((c) => c.zenoti.toLowerCase() === zenoti.toLowerCase())?.name ?? zenoti;
 const clinicName = (id: CenterId | null | undefined) => CENTERS.find((c) => c.id === id)?.name ?? "—";
 export default function SplitsPage({ user, people }: { user: { name: string; role: Role }; people?: RosterPerson[] }) {
-  // live roster from the server (sheet roster + sales people auto-added from Zenoti)
+  // live roster from the server (base roster + sales people auto-added from Zenoti)
   const PEOPLE = useMemo(() => people ?? rosterPeople(), [people]);
   const ON_ROSTER = useMemo(() => new Map(PEOPLE.map((p) => [personKey(p.name), p.center])), [PEOPLE]);
   /** "Name (Clinic)" using the person's clinic on the roster. */
@@ -53,6 +54,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
   const [toCenter, setToCenter] = useState<CenterId | "">("");
   const [toPerson, setToPerson] = useState("");
   const [note, setNote] = useState("");
+  const [share, setShare] = useState<0.5 | 1>(0.5); // 0.5 = 50/50 split, 1 = move the whole sale
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -75,7 +77,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
     return { ok: res.ok, j: await res.json().catch(() => ({})) };
   };
 
-  const resetForm = () => { setInfo(null); setProblem(null); setToCenter(""); setToPerson(""); setNote(""); };
+  const resetForm = () => { setInfo(null); setProblem(null); setToCenter(""); setToPerson(""); setNote(""); setShare(0.5); };
 
   async function lookup() {
     setError(""); setDone(""); resetForm();
@@ -94,20 +96,24 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
   const seller = info?.sellers[0];
   const pickPeople = PEOPLE.filter((p) => p.center === toCenter && personKey(p.name) !== personKey(seller?.name ?? ""));
 
+  const moved = (info?.total ?? 0) * share;
+  const toLabel = (person: string, center: CenterId | "" | null) =>
+    person === NO_SALES_OWNER ? `${clinicName(center || null)} (No Sales Owner)` : `${person} (${clinicName(center || null)})`;
+
   async function save() {
     if (!info || !seller || !toCenter || !toPerson) return;
     const ok = window.confirm(
-      `Split invoice ${info.invoiceNo} 50/50?\n\n`
-      + `${seller.name} (${clinicName(seller.center)}) keeps ${inr(info.half)}\n`
-      + `${toPerson} (${clinicName(toCenter || null)}) gets ${inr(info.half)}\n\n`
+      (share === 1 ? `Move the whole of invoice ${info.invoiceNo}?\n\n` : `Split invoice ${info.invoiceNo} 50/50?\n\n`)
+      + `${seller.name} (${clinicName(seller.center)}) ${share === 1 ? "gives up" : "keeps"} ${inr(share === 1 ? moved : info.total - moved)}\n`
+      + `${toLabel(toPerson, toCenter)} gets ${inr(moved)}\n\n`
       + "This is recorded in the split log with your name and the time.");
     if (!ok) return;
     setBusy(true); setError("");
-    const r = await post({ action: "add", invoiceNo: info.invoiceNo, toCenter, toPerson, note });
+    const r = await post({ action: "add", invoiceNo: info.invoiceNo, toCenter, toPerson, note, share });
     setBusy(false);
     if (!r) return;
     if (!r.ok) { setError(r.j.error ?? "Could not save the split"); return; }
-    setDone(`Invoice ${info.invoiceNo} split: ${inr(info.half)} moved from ${seller.name} to ${toPerson} (${clinicName(toCenter || null)}). Reload the dashboard to see it.`);
+    setDone(`Invoice ${info.invoiceNo}: ${inr(moved)} moved from ${seller.name} to ${toLabel(toPerson, toCenter)}. Reload the dashboard to see it.`);
     setInvoice(""); resetForm(); loadLog();
   }
 
@@ -128,7 +134,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
   return (
     <main>
       <header className="top">
-        <h1>Cross-branch 50/50 Splits</h1>
+        <h1>Splits &amp; moves</h1>
         <span className="muted topRight"><ThemeToggle /><button type="button" className="link" onClick={logout}>Log out</button></span>
       </header>
 
@@ -189,14 +195,21 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
               {problem ? <p className="error">{problem}</p> : (
                 <>
                   <div className="row">
-                    <label>Clinic of the person who gets half
+                    <label>How much moves
+                      <select value={share} onChange={(e) => setShare(Number(e.target.value) === 1 ? 1 : 0.5)}>
+                        <option value={0.5}>Half — 50/50 split</option>
+                        <option value={1}>All of it — move the whole sale</option>
+                      </select>
+                    </label>
+                    <label>Clinic that gets it
                       <select value={toCenter} onChange={(e) => { setToCenter(e.target.value as CenterId); setToPerson(""); }}>
                         {CENTERS.map((c) => <option key={c.id} value={c.id}>{c.name}{c.id === billedAt ? " (billed here)" : ""}</option>)}
                       </select>
                     </label>
-                    <label>Sales person (gets half)
+                    <label>Who gets it
                       <select value={toPerson} onChange={(e) => setToPerson(e.target.value)}>
                         <option value="">Choose…</option>
+                        <option value={NO_SALES_OWNER}>No Sales Owner (the clinic itself)</option>
                         {pickPeople.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                       </select>
                     </label>
@@ -207,15 +220,15 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
 
                   {seller && toPerson && (
                     <div className="preview">
-                      <div><b>{clinicName(seller.center)}</b> · {seller.name} keeps {inr(info.half)} <span className="neg">({inr(-info.half)})</span></div>
-                      <div><b>{clinicName(toCenter || null)}</b> · {toPerson} gets {inr(info.half)} <span className="pos">(+{inr(info.half)})</span></div>
+                      <div><b>{clinicName(seller.center)}</b> · {seller.name} {share === 1 ? "gives up the sale" : `keeps ${inr(info.total - moved)}`} <span className="neg">({inr(-moved)})</span></div>
+                      <div><b>{clinicName(toCenter || null)}</b> · {toPerson === NO_SALES_OWNER ? "No Sales Owner" : toPerson} gets {inr(moved)} <span className="pos">(+{inr(moved)})</span></div>
                       <div className="muted">Each payment is split on its own payment date (part payments included).</div>
                     </div>
                   )}
 
                   <div className="row">
                     <button type="button" className="primary" onClick={save} disabled={busy || !seller || !toCenter || !toPerson}>
-                      {busy ? "Saving…" : "Confirm 50/50 split"}
+                      {busy ? "Saving…" : share === 1 ? "Confirm move" : "Confirm 50/50 split"}
                     </button>
                     <button type="button" onClick={() => { setInvoice(""); resetForm(); }}>Clear</button>
                   </div>
@@ -234,8 +247,8 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
             <thead>
               <tr>
                 <th className="l">Added on</th><th className="l">Invoice</th><th className="l">Client</th>
-                <th className="l">Seller · keeps half</th><th className="l">Gets half (clinic · person)</th>
-                <th>Amount split</th><th>Half moved</th><th className="l">Added by</th><th className="l">Status</th>
+                <th className="l">Seller</th><th className="l">Gets (clinic · person)</th>
+                <th>Invoice amount</th><th>Moved</th><th className="l">Added by</th><th className="l">Status</th>
                 {isAdmin && <th></th>}
               </tr>
             </thead>
@@ -247,7 +260,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
                   <td className="l">{s.client_name ?? "—"}</td>
                   <td className="l">{s.from_seller ? withClinic(s.from_seller) : "—"}</td>
                   <td className="l">{centerName(s.to_center_name)}<div className="muted">{s.to_person}</div></td>
-                  <td>{inr(s.invoice_total)}</td><td>{inr(s.invoice_total / 2)}</td>
+                  <td>{inr(s.invoice_total)}</td><td>{inr(s.invoice_total * (s.share ?? 0.5))}<div className="muted">{(s.share ?? 0.5) === 1 ? "whole sale" : "50/50"}</div></td>
                   <td className="l">{s.created_by}</td>
                   <td className="l">{s.cancelled_at
                     ? <span className="neg">Cancelled by {s.cancelled_by} on {when(s.cancelled_at)}<div className="muted wrap">{s.cancel_reason}</div></span>

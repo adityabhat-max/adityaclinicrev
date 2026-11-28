@@ -4,7 +4,7 @@ import { isInternalAdjustment, isSplittableType, type SaleRow } from "./report";
 import type { Range } from "./dates";
 
 /**
- * Live roster = the sheet's roster (roster.ts) + sales people found in Zenoti who aren't on it yet.
+ * Live roster = the base roster (roster.ts) + sales people found in Zenoti who aren't on it yet.
  *
  * A Zenoti "Sold By" that is not on the roster is added automatically when:
  *  1. "renamed" — it is a roster person whose Zenoti name changed: same name once clinic codes / brackets /

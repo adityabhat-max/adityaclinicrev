@@ -1,3 +1,6 @@
+> **28 Nov 2026:** the dashboard still reproduces the sheet by default (plus: refunds are left out, as in the sheet's Zenoti
+> export). The independent logic — every sale counted, proven by `scripts/audit.ts` — is ready: `SHEET_COMPAT=off` switches to it.
+
 # Daily Report — how the Google Sheet computes every number
 
 Source: "Daily SaleS report on Mail" → tab **Daily Report** (snapshot read 2026-11-16, data through 15-Nov-2026).

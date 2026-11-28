@@ -139,7 +139,7 @@ export default function TargetsEditor({ user, months }: { user: { name: string; 
               ? <>🔒 Targets for {label} are locked
                   {data.submittedAt ? <> — submitted by <b>{data.submittedBy}</b> on <b>{when(data.submittedAt)}</b></> : " (set in the database)"}.
                   {" "}To change them, contact the dashboard owner.</>
-              : <>Targets for {label} have not been submitted yet. Center targets start from the Daily Report (Google Sheet);
+              : <>Targets for {label} have not been submitted yet. Center targets start from the standard monthly targets;
                   sales-person targets start from last month where saved. Each center&apos;s people must add up to exactly
                   the center target. You can submit once — after that centers and people are locked.</>}
           </p>

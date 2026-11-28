@@ -1,7 +1,8 @@
 import type { CenterId } from "./centers";
 
 /**
- * Sales-owner roster, copied verbatim from the sheet's `Dashboad!B:C` column.
+ * Base sales-owner roster (originally the Google Sheet's list). People found in Zenoti with a clinic code in their name are
+ * added automatically on top of this (see rosterCheck.ts), so this only needs editing for exceptions.
  * Names must match Zenoti "Sold By" exactly (matching is case-insensitive, like SUMIFS/MATCH).
  * Anyone NOT on this list is "No Sales Owner" and is credited to the invoice's center instead.
  * A rostered person's sales are credited to their roster center, wherever the invoice was raised.

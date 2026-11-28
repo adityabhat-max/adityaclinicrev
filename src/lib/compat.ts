@@ -1,9 +1,10 @@
 import type { CenterId } from "./centers";
 
 /**
- * Sheet quirks that CHANGE the numbers. Per the business decision they are reproduced
- * by default so the dashboard matches the Google Sheet. Set SHEET_COMPAT=off (or pass
- * `FIXED` to the engine) to get the corrected logic.
+ * Google Sheet quirks that CHANGE the numbers (each drops or moves real sales).
+ * For now the dashboard reproduces them (`SHEET`, the default) so it matches the Daily Report sheet.
+ * `FIXED` is the independent logic — every sale counted once, at the right clinic; scripts/audit.ts proves it
+ * adds up to Zenoti. Switch the dashboard to it with SHEET_COMPAT=off.
  */
 export interface Compat {
   /** Dashboad!E110 = SUM(E106:E109) also adds Ludhiana's total into Karkardooma's comparison. */
@@ -29,6 +30,8 @@ export interface Compat {
   /** Sale Dump "Check" = MATCH(Sold By, Dashboad!C:C): a blank Sold By matches an empty cell, so the row is
    *  neither an owner nor "No Sales Owner" and is dropped from every column except Product. */
   blankSellerDropped: boolean;
+  /** The sheet's Zenoti sales exports leave out customer refunds (sale type "Refund"), so they never reduce sales. */
+  refundsExcluded: boolean;
 }
 
 export const SHEET: Compat = {
@@ -43,6 +46,7 @@ export const SHEET: Compat = {
   nsoCurrentMaxCenters: 12,
   productMaxCenters: 15,
   blankSellerDropped: true,
+  refundsExcluded: true,
 };
 
 export const FIXED: Compat = {
@@ -57,6 +61,7 @@ export const FIXED: Compat = {
   nsoCurrentMaxCenters: null,
   productMaxCenters: null,
   blankSellerDropped: false,
+  refundsExcluded: false,
 };
 
 export function compatFromEnv(): Compat {

@@ -274,3 +274,82 @@ describe("live roster (sales people auto-added from Zenoti)", () => {
     expect(unplacedSellers(rows, NOV, ROSTER)).toEqual([{ name: "Mohd Faisal Salmani", center: "ND", amount: 60_000 }]);
   });
 });
+
+describe("independent logic: every sale is accounted for", () => {
+  // deterministic pseudo-random data across all clinics, sellers (listed, auto, unlisted, blank), types and dates
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const pick = <T,>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
+  const sellers = ["Nidhi Soni (ND)", "Vanita Pasbola - (VV)", "Meena Sharma - (KM)", "Gayarti Sahu - (VV)", "Bagu Bai Kokare (BSSN)",
+    "Durgesh Choudhary - (KKDM)", "Ankit Mishra (HYD)", "Someone Unlisted", "Dr Some Doctor", "", null];
+  const types = ["Package", "Service", "Pre-paid card", "Gift card", "Product"];
+  const dates = ["2026-10-03", "2026-10-15", "2026-10-16", "2026-11-02", "2026-11-15", "2026-11-16", "2026-12-01"];
+  const centers = ["Vasant Vihar, New Delhi", "Ludhiana, Punjab", "Karkardooma,New Delhi", "Chhatarpur,New Delhi", "Surat",
+    "Gurgaon -(M3M)", "Gurgaon -(Galleria)", "South Extension, New Delhi", "Noida", "Mohali, Punjab", "Hyderabad", "Bangalore (Sadashiva)"];
+  const rows: SaleRow[] = Array.from({ length: 600 }, () => row({
+    sold_by: pick(sellers), item_type: pick(types), sale_date: pick(dates), center_name: pick(centers),
+    collected: Math.round((rnd() - 0.1) * 100_000), payment_type: rnd() < 0.05 ? "Custom - Package Transfer" : "Cash",
+  }));
+  const counted = rows.filter((r) => r.payment_type === "Cash");
+  const raw = (inR: (d: string) => boolean, product: boolean) =>
+    counted.filter((r) => inR(r.sale_date) && (r.item_type === "Product") === product).reduce((s, r) => s + r.collected, 0);
+  const inNov = (d: string) => d >= NOV.from && d <= NOV.to, inOct = (d: string) => d >= OCT.from && d <= OCT.to;
+  const close = (a: number | null, b: number) => expect(Math.round(a ?? 0)).toBe(Math.round(b));
+
+  it("totals equal the raw Zenoti totals in every column (internal transfers excluded)", () => {
+    const r = buildReport({ rows, current: NOV, comparison: OCT, yesterday: Y, compat: FIXED });
+    close(r.total.current, raw(inNov, false));
+    close(r.total.comparison, raw(inOct, false));
+    close(r.total.yesterday, raw((d) => d === Y, false));
+    close(r.total.product, raw(inNov, true));
+  });
+  it("each center = its people + its No Sales Owner + its split adjustment", () => {
+    const r = buildReport({ rows, current: NOV, comparison: OCT, yesterday: Y, compat: FIXED });
+    for (const c of r.centers) for (const k of ["current", "comparison", "yesterday"] as const)
+      close(c[k], c.owners.reduce((s, o) => s + (o[k] ?? 0), 0) + (c.noSalesOwner[k] ?? 0) + (c.splitAdjustment[k] ?? 0));
+  });
+  it("50/50 splits only move money, never create or lose it", () => {
+    const sale = row({ sold_by: "Meena Sharma - (KM)", center_name: "Vasant Vihar, New Delhi", item_type: "Package", collected: 80_000 });
+    const split: SplitLine = { ...sale, split_id: 1, to_center: "VV", to_person: "Vanita Pasbola - (VV)", from_seller: sale.sold_by };
+    const a = buildReport({ rows: [...rows, sale], current: NOV, comparison: OCT, yesterday: Y, compat: FIXED });
+    const b = buildReport({ rows: [...rows, sale], current: NOV, comparison: OCT, yesterday: Y, compat: FIXED, splits: [split] });
+    close(b.total.current, a.total.current);
+    close(line(b, "KM").current, line(a, "KM").current - 40_000);
+    close(line(b, "VV").current, line(a, "VV").current + 40_000);
+  });
+  it("Chhatarpur has a comparison figure and every clinic shows its products", () => {
+    const r = buildReport({ rows, current: NOV, comparison: OCT, yesterday: Y, compat: FIXED });
+    expect(line(r, "CTP").comparison).not.toBeNull();
+    for (const c of ["Surat", "Chhatarpur,New Delhi"]) {
+      const id = c === "Surat" ? "SURAT" : "CTP";
+      close(line(r, id).product, counted.filter((x) => x.center_name === c && x.item_type === "Product" && inNov(x.sale_date))
+        .reduce((s, x) => s + x.collected, 0));
+    }
+  });
+});
+
+describe("refunds (sheet: its Zenoti export has no refund lines)", () => {
+  const sale = row({ sold_by: "Nidhi Soni (ND)", item_type: "Package", collected: 50_000 });
+  const refund = row({ sold_by: "Nidhi Soni (ND)", item_type: "Package", collected: -20_000, refund: true });
+  it("sheet rules: a refund does not reduce sales", () => expect(line(run([sale, refund]), "ND").current).toBe(50_000));
+  it("independent rules: a refund reduces sales", () => expect(line(run([sale, refund], FIXED), "ND").current).toBe(30_000));
+});
+
+describe("moving a whole sale (share 1) to a clinic's No Sales Owner", () => {
+  const sale = row({ sold_by: "Meena Sharma - (KM)", center_name: "Chhatarpur,New Delhi", item_type: "Package", collected: 30_000 });
+  const move: SplitLine = { ...sale, split_id: 9, to_center: "CTP", to_person: "No Sales Owner", from_seller: sale.sold_by, share: 1 };
+  it("moves the full amount from the seller's clinic to the chosen clinic; total unchanged", () => {
+    const a = run([sale]);
+    const b = buildReport({ rows: [sale], current: NOV, comparison: OCT, yesterday: Y, compat: SHEET, splits: [move] });
+    expect(line(a, "KM").current).toBe(30_000);
+    expect(line(b, "KM").current).toBe(0);
+    expect(line(b, "CTP").current).toBe(30_000);
+    expect(line(b, "CTP").splitAdjustment.current).toBe(30_000);
+    expect(b.total.current).toBe(a.total.current);
+  });
+  it("without a share it is still a 50/50 split", () => {
+    const b = buildReport({ rows: [sale], current: NOV, comparison: OCT, yesterday: Y, compat: SHEET, splits: [{ ...move, share: null }] });
+    expect(line(b, "KM").current).toBe(15_000);
+    expect(line(b, "CTP").current).toBe(15_000);
+  });
+});

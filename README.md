@@ -22,12 +22,12 @@ npm install
 npm test
 npm start                    # http://localhost:3000  (same as npm run dev)
 ```
-Check against the sheet: `npx tsx scripts/reconcile.ts`
+Audit against the raw Zenoti data (every rupee accounted for): `npx tsx scripts/audit.ts [curFrom curTo cmpFrom cmpTo]`
 
 ## Deploy (Vercel)
 1. Import the GitHub repo in Vercel (framework: Next.js, no build settings needed).
 2. Project → Settings → Environment Variables: add every variable from `.env.example`
-   (`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_*`, `VIEWER_*`, optional `SHEET_COMPAT`) with the values from your `.env.local`.
+   (`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_*`, `VIEWER_*`, optional `SHEET_COMPAT` — empty = match the sheet, `off` = independent logic) with the values from your `.env.local`.
 3. Deploy.
 
 ## Database permissions

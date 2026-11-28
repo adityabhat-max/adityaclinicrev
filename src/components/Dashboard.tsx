@@ -19,7 +19,7 @@ interface Payload {
   personTargets?: Record<string, number>;
   /** Active cross-branch splits touching the shown dates; splitsError = they could not be loaded. */
   splitCount?: number; splitsError?: boolean;
-  /** Live roster (sheet roster + people auto-added from Zenoti) used for the report. */
+  /** Live roster (base roster + people auto-added from Zenoti) used for the report. */
   roster?: Record<CenterId, string[]>; autoAdded?: AutoAdded[]; rosterError?: boolean;
   /** Sellers with no clinic code who sold a lot in the period (display only, admins). */
   unplaced?: Unplaced[];

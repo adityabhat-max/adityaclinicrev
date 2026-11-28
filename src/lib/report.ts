@@ -13,6 +13,8 @@ export interface SaleRow {
   payment_type?: string | null;
   /** Set when rows are pre-grouped in SQL: true = internal adjustment (see below). */
   internal?: boolean;
+  /** Zenoti sale_type = "Refund" (money given back to a customer). */
+  refund?: boolean;
   /** Set when rows are pre-grouped in SQL: how many underlying rows had a non-zero amount. */
   nonzero?: number;
 }
@@ -57,7 +59,12 @@ export interface SplitLine extends SaleRow {
   to_person: string;
   /** The seller whose lines are split (recorded with the split). */
   from_seller: string | null;
+  /** Share that moves: 0.5 = 50/50 split (default), 1 = the whole sale moves. */
+  share?: number | null;
 }
+
+/** Recipient meaning "the clinic itself" (its No Sales Owner), not a person. */
+export const NO_SALES_OWNER = "No Sales Owner";
 
 /** The share of a split invoice that goes to the person at the billing clinic. */
 export const SPLIT_SHARE = 0.5;
@@ -106,6 +113,7 @@ export function buildReport(input: ReportInput): Report {
 
   for (const r of input.rows) {
     if (r.internal ?? isInternalAdjustment(r.payment_type)) continue;
+    if (r.refund && compat.refundsExcluded) continue;
     const type = key(r.item_type);
     const amt = Number(r.collected) || 0;
     // A row "has a value" if any underlying sale line was non-zero (zero lines don't create a pivot row in the sheet).
@@ -187,13 +195,15 @@ export function buildReport(input: ReportInput): Report {
   };
   for (const s of input.splits ?? []) {
     if (s.internal ?? isInternalAdjustment(s.payment_type)) continue;
+    if (s.refund && compat.refundsExcluded) continue;
     const type = key(s.item_type);
     if (!CURRENT_TYPES.has(type)) continue; // products are never split
     const seller = key(s.sold_by);
     const to = key(s.to_person);
     // only lines sold by the split's (rostered) seller are split, and never to that same person
     if (!ownerCenter.has(seller) || seller.trim() !== key(s.from_seller).trim() || seller === to) continue;
-    const half = (Number(s.collected) || 0) * SPLIT_SHARE;
+    const share = s.share != null && Number(s.share) > 0 && Number(s.share) <= 1 ? Number(s.share) : SPLIT_SHARE;
+    const half = (Number(s.collected) || 0) * share; // the amount that moves
     if (!half) continue;
     const d = z();
     if (inRange(s.sale_date, input.current)) d.current = half;

@@ -7,7 +7,7 @@ import { CENTERS, type CenterId } from "@/lib/centers";
 import { splitWindowStart } from "@/lib/dates";
 import { personKey, type RosterPerson } from "@/lib/targets";
 import { getLiveRoster } from "@/lib/liveRoster";
-import { isSplittableType, SPLIT_SHARE } from "@/lib/report";
+import { isSplittableType, NO_SALES_OWNER, SPLIT_SHARE } from "@/lib/report";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -102,7 +102,9 @@ export async function POST(req: NextRequest) {
       const toCenter = String(body?.toCenter ?? info!.centerId ?? "") as CenterId;
       const toPerson = String(body?.toPerson ?? "");
       if (!CENTERS.some((c) => c.id === toCenter)) return NextResponse.json({ error: "Choose a clinic" }, { status: 400 });
-      if (!people.some((p) => p.center === toCenter && p.name === toPerson))
+      // 0.5 = 50/50 split; 1 = the whole sale moves (e.g. to a clinic's No Sales Owner)
+      const share = body?.share === 1 ? 1 : SPLIT_SHARE;
+      if (toPerson !== NO_SALES_OWNER && !people.some((p) => p.center === toCenter && p.name === toPerson))
         return NextResponse.json({ error: "Choose a sales person from that clinic" }, { status: 400 });
       if (personKey(toPerson) === personKey(info!.sellers[0].name))
         return NextResponse.json({ error: "The other half must go to someone other than the seller" }, { status: 400 });
@@ -111,7 +113,7 @@ export async function POST(req: NextRequest) {
       await addSplit({
         invoice_no: info!.invoiceNo, client_name: info!.client, from_center: info!.centerName,
         from_seller: info!.sellers.map((x) => x.name).join(", ") || null, to_center: toCenter, to_person: toPerson,
-        invoice_total: info!.total, note,
+        invoice_total: info!.total, note, share,
       }, s.email);
       return NextResponse.json({ ok: true });
     }
