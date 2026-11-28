@@ -5,7 +5,8 @@ import {
 } from "@/lib/db";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { splitWindowStart } from "@/lib/dates";
-import { personKey, rosterPeople } from "@/lib/targets";
+import { personKey, type RosterPerson } from "@/lib/targets";
+import { getLiveRoster } from "@/lib/liveRoster";
 import { isSplittableType, SPLIT_SHARE } from "@/lib/report";
 
 export const runtime = "nodejs";
@@ -15,9 +16,9 @@ const NOT_SET_UP = "Splits are not set up in the database yet (sales_dash.invoic
 const zen = (name: string) => CENTERS.find((c) => c.zenoti.toLowerCase() === name.toLowerCase());
 
 /** A person's own clinic from the roster (null = not on the roster). */
-const homeOf = (seller: string | null) => {
+const homeOf = (people: RosterPerson[], seller: string | null) => {
   const k = personKey(seller ?? "");
-  return k ? rosterPeople().find((p) => personKey(p.name) === k)?.center ?? null : null;
+  return k ? people.find((p) => personKey(p.name) === k)?.center ?? null : null;
 };
 
 /**
@@ -25,20 +26,20 @@ const homeOf = (seller: string | null) => {
  * Split = the lines (packages, services, pre-paid cards, gift cards — not products) sold by a person on the sales
  * team (any clinic, including the billing clinic). Half stays with that seller, half goes to the person picked.
  */
-async function inspect(invoiceNo: string) {
+async function inspect(invoiceNo: string, people: RosterPerson[]) {
   const lines = await lookupInvoice(invoiceNo);
   if (!lines.length) return { error: `Invoice ${invoiceNo} was not found in the Zenoti data.` };
   const centers = [...new Set(lines.map((l) => l.center_name))];
   const center = zen(centers[0]);
   const first = lines.map((l) => l.sale_date).sort()[0];
-  const splitLine = (l: InvoiceLine) => !l.internal && isSplittableType(l.item_type) && !!homeOf(l.sold_by);
+  const splitLine = (l: InvoiceLine) => !l.internal && isSplittableType(l.item_type) && !!homeOf(people, l.sold_by);
   const splitLines = lines.filter(splitLine);
   const total = splitLines.reduce((s, l) => s + l.collected, 0);
   const sellers = [...new Set(splitLines.map((l) => l.sold_by!.trim()))];
   const info = {
     invoiceNo: invoiceNo.toUpperCase(), centerName: centers[0], centerId: center?.id ?? null,
     client: lines.find((l) => l.guest_name)?.guest_name ?? null,
-    sellers: sellers.map((n) => ({ name: n, center: homeOf(n)! })),
+    sellers: sellers.map((n) => ({ name: n, center: homeOf(people, n)! })),
     total, half: total * SPLIT_SHARE, firstPayment: first,
     lines: lines.map((l) => ({ ...l, split: splitLine(l) })),
   };
@@ -91,7 +92,8 @@ export async function POST(req: NextRequest) {
     if (action === "lookup" || action === "add") {
       const invoiceNo = String(body?.invoiceNo ?? "").trim();
       if (!/^[A-Za-z0-9\-_/]{3,40}$/.test(invoiceNo)) return NextResponse.json({ error: "Enter a valid invoice number" }, { status: 400 });
-      const { info, problem, error } = await inspect(invoiceNo);
+      const { people } = await getLiveRoster();
+      const { info, problem, error } = await inspect(invoiceNo, people);
       if (error) return NextResponse.json({ error }, { status: 404 });
       if (action === "lookup") return NextResponse.json({ info, problem });
       if (problem) return NextResponse.json({ error: problem }, { status: 400 });
@@ -100,7 +102,7 @@ export async function POST(req: NextRequest) {
       const toCenter = String(body?.toCenter ?? info!.centerId ?? "") as CenterId;
       const toPerson = String(body?.toPerson ?? "");
       if (!CENTERS.some((c) => c.id === toCenter)) return NextResponse.json({ error: "Choose a clinic" }, { status: 400 });
-      if (!rosterPeople().some((p) => p.center === toCenter && p.name === toPerson))
+      if (!people.some((p) => p.center === toCenter && p.name === toPerson))
         return NextResponse.json({ error: "Choose a sales person from that clinic" }, { status: 400 });
       if (personKey(toPerson) === personKey(info!.sellers[0].name))
         return NextResponse.json({ error: "The other half must go to someone other than the seller" }, { status: 400 });

@@ -64,6 +64,13 @@ export function clearCache(prefix: string) {
   for (const k of g.cache?.keys() ?? []) if (k.startsWith(prefix)) g.cache!.delete(k);
 }
 
+/** Every distinct Zenoti "Sold By" name ever synced (input to the live roster). */
+export function fetchSellerNames(): Promise<string[]> {
+  return cached("sellers", () => read(async (db) =>
+    (await db<{ sold_by: string }[]>`select distinct sold_by from sales_dash.collections where sold_by is not null`)
+      .map((r) => r.sold_by)));
+}
+
 /**
  * Sales of sales_dash.collections whose payment date falls in any of the ranges — one query, with
  * identical rows (same day, item type, center, seller, internal-adjustment flag) summed in the database.

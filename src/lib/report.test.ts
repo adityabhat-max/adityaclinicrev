@@ -3,6 +3,8 @@ import { buildReport, type SaleRow, type SplitLine } from "./report";
 import { FIXED, SHEET } from "./compat";
 import type { CenterId } from "./centers";
 import { defaultPeriods, yesterdayFor, mergeRanges, editableMonths } from "./dates";
+import { buildLiveRoster, unplacedSellers } from "./rosterCheck";
+import { ROSTER } from "./roster";
 
 const NOV = { from: "2026-11-01", to: "2026-11-16" };
 const OCT = { from: "2026-10-01", to: "2026-10-16" };
@@ -232,5 +234,43 @@ describe("cross-branch 50/50 splits", () => {
   it("with a sales-owner filter, each person sees only their own half", () => {
     expect(line(runS([sale], [split()], { owners: ["Vanita Pasbola - (VV)"] }), "VV").current).toBe(50_000);
     expect(line(runS([sale], [split()], { owners: ["Meena Sharma - (KM)"] }), "KM").current).toBe(50_000);
+  });
+});
+
+describe("live roster (sales people auto-added from Zenoti)", () => {
+  it("adds a seller with a clinic code to that clinic", () => {
+    const { roster, added } = buildLiveRoster(["Bheemavarapu Srujana (HYD)", "Farheen Khan - (KKDM)"]);
+    expect(roster.HYD).toContain("Bheemavarapu Srujana (HYD)");
+    expect(roster.KKDM).toContain("Farheen Khan - (KKDM)");
+    expect(added.map((a) => a.reason)).toEqual(["code", "code"]);
+  });
+  it("a renamed roster person joins their listed clinic, not the code in the new name", () => {
+    const { roster, added } = buildLiveRoster(["Ankit Mishra - (LUH)", "Dr Soni Ali - (CTP)"]);
+    expect(roster.LUH).toContain("Ankit Mishra - (LUH)");
+    expect(roster.KM).toContain("Dr Soni Ali - (CTP)");
+    expect(roster.CTP).not.toContain("Dr Soni Ali - (CTP)");
+    expect(added.every((a) => a.reason === "renamed")).toBe(true);
+  });
+  it("keeps everyone already listed where they are, and leaves names without a code as No Sales Owner", () => {
+    const { roster, added } = buildLiveRoster(["Gayarti Sahu - (VV)", "nidhi soni (nd)", "Mohd Faisal Salmani",
+      "Dr Diksha Sharma  (Reg. No. 2837)", "Sapna GK", "", null]);
+    expect(added).toEqual([]);
+    expect(roster).toEqual(Object.fromEntries(Object.entries(ROSTER)));
+  });
+  it("a lone first name never matches a roster person", () => {
+    expect(buildLiveRoster(["Pallavi (GK)"]).added).toEqual([{ name: "Pallavi (GK)", center: "GK", reason: "code" }]);
+  });
+  it("credits the auto-added person at their clinic; with no new names the report is unchanged", () => {
+    const rows = [row({ sold_by: "Farheen Khan - (KKDM)", center_name: "Noida", item_type: "Package", collected: 60_000 })];
+    expect(JSON.stringify(buildReport({ rows, current: NOV, comparison: OCT, yesterday: Y, compat: SHEET, roster: buildLiveRoster([]).roster })))
+      .toBe(JSON.stringify(run(rows)));
+    const r = buildReport({ rows, current: NOV, comparison: OCT, yesterday: Y, compat: SHEET, roster: buildLiveRoster(["Farheen Khan - (KKDM)"]).roster });
+    expect(line(r, "KKDM").current).toBe(60_000);
+    expect(line(r, "ND").current).toBe(0);
+  });
+  it("lists big sellers it could not place", () => {
+    const rows = [row({ sold_by: "Mohd Faisal Salmani", item_type: "Package", collected: 60_000 }),
+      row({ sold_by: "Small Seller", item_type: "Package", collected: 10_000 })];
+    expect(unplacedSellers(rows, NOV, ROSTER)).toEqual([{ name: "Mohd Faisal Salmani", center: "ND", amount: 60_000 }]);
   });
 });

@@ -1,10 +1,11 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CENTERS, type CenterId } from "@/lib/centers";
+import { CENTERS, CENTER_BY_ID, type CenterId } from "@/lib/centers";
 import { ROSTER } from "@/lib/roster";
 import { dayLabel, rangeLabel, type Range } from "@/lib/dates";
 import type { Report } from "@/lib/report";
+import type { AutoAdded, Unplaced } from "@/lib/rosterCheck";
 import type { Role } from "@/lib/auth";
 import Tabs from "./Tabs";
 import { useStickyTable } from "./useStickyTable";
@@ -18,6 +19,10 @@ interface Payload {
   personTargets?: Record<string, number>;
   /** Active cross-branch splits touching the shown dates; splitsError = they could not be loaded. */
   splitCount?: number; splitsError?: boolean;
+  /** Live roster (sheet roster + people auto-added from Zenoti) used for the report. */
+  roster?: Record<CenterId, string[]>; autoAdded?: AutoAdded[]; rosterError?: boolean;
+  /** Sellers with no clinic code who sold a lot in the period (display only, admins). */
+  unplaced?: Unplaced[];
 }
 
 const inr = (n: number | null | undefined) =>
@@ -83,8 +88,8 @@ export default function Dashboard({ initial, user }: {
   }, [load]);
 
   const ownerOptions = useMemo(
-    () => (centers.length ? centers : CENTERS.map((c) => c.id)).flatMap((id) => ROSTER[id].map((n) => ({ n, id }))),
-    [centers]);
+    () => (centers.length ? centers : CENTERS.map((c) => c.id)).flatMap((id) => (data?.roster ?? ROSTER)[id].map((n) => ({ n, id }))),
+    [centers, data?.roster]);
 
   const r = data?.report;
   useStickyTable(tableRef, !!r);
@@ -169,6 +174,38 @@ export default function Dashboard({ initial, user }: {
         )}
         {data?.splitsError && <span className="splitNote error">Cross-branch splits could not be loaded — figures shown without them.</span>}
       </p>
+      {data?.rosterError && (
+        <p className="error">Could not read the Zenoti seller names — showing the fixed sales-owner list only (new sales people not included).</p>
+      )}
+      {user.role === "admin" && (!!data?.autoAdded?.length || !!data?.unplaced?.length) && (
+        <details className="rosterAlert">
+          <summary>
+            {data.autoAdded?.length ? `${data.autoAdded.length} sales people added automatically from Zenoti` : ""}
+            {data.autoAdded?.length && data.unplaced?.length ? " · " : ""}
+            {data.unplaced?.length ? `⚠ ${data.unplaced.length} seller(s) with no clinic code counted as No Sales Owner` : ""}
+          </summary>
+          {!!data.autoAdded?.length && (
+            <ul>
+              {data.autoAdded.map((a) => (
+                <li key={a.name}>
+                  <b>{a.name}</b> → {CENTER_BY_ID[a.center].name}
+                  {a.reason === "renamed" ? <> (same person as <b>{a.like}</b> on the list — name changed in Zenoti)</> : " (clinic code in the Zenoti name)"}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!!data.unplaced?.length && (
+            <ul>
+              {data.unplaced.map((a) => (
+                <li key={a.name}>
+                  <b>{a.name}</b> · {inr(a.amount)}{a.center && ` · billed at ${CENTER_BY_ID[a.center].name}`} — no clinic code in the
+                  Zenoti name, so counted as No Sales Owner. Add a clinic code in Zenoti (e.g. &quot;(VV)&quot;) to place them.
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
       {error && <p className="error">{error}</p>}
 
       {r && (

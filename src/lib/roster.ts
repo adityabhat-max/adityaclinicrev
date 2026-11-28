@@ -18,7 +18,7 @@ export const ROSTER: Record<CenterId, string[]> = {
   KM:    ["Meena Sharma - (KM)", "Pallavi .(KM)", "Tresa Massey (KM)", "Dr Soni Ali - (KM)"],
   ND:    ["Nidhi Soni (ND)", "Sumit Kumar Pandey (ND)", "Leena Arora (ND)", "Gunjan Rana (ND)", "Shalu Bharti (ND)"],
   MUM:   ["Mitali Sethia (MUM)", "Preeti Vishwakarma (MUM)", "Aashiya Sabir Hussain (MUM)", "Mehjabeen Javed Shaikh (MUM)"],
-  VV:    ["Mansi Garg - (VV)", "Suman Raj - (VV)", "Shivani Bhandari - (VV)", "Kanak Gupta - (VV)", "Vanita Pasbola - (VV)",
+  VV:    ["Mansi Garg - (VV)", "Suman Raj - (VV)", "Shivani Bhandari - (VV)", "Sapna Thakur - (VV)", "Vanita Pasbola - (VV)",
           "Shilpa Dehran - (VV)", "Shama Bano (VV)", "Merupula Vanisha (VV)"],
   SURAT: ["Shraddha Merchant (SURAT)"],
   PPB:   ["Barkha Bajaj  (PPB)", "Akshay Panwar (PPB)"], // double space is in the sheet — kept on purpose
@@ -28,5 +28,5 @@ export const ROSTER: Record<CenterId, string[]> = {
   GM:    ["Pratyush Kumar Singh (GM)", "Nahida Parveen - (GM)"],
   LUH:   ["Neetu Singh (LUH)", "Pallavi Narang (LUH)", "Ankit Mishra (HYD)"], // listed under Ludhiana in the sheet
   KKDM:  ["Durgesh Choudhary - (KKDM)"],
-  CTP:   ["Dr Soni Ali - (CTP)"],
+  CTP:   ["Gayarti Sahu - (VV)"], // the sheet lists her under Chhatarpur
 };

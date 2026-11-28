@@ -78,6 +78,11 @@ tfoot td { position: relative; z-index: 3; transform: translateY(var(--foot-y, 0
 tr.cancelled td { opacity: .6; }
 .wrap { white-space: normal; max-width: 260px; }
 .splitNote { margin-left: 10px; }
+.rosterAlert { margin: 4px 0 12px; padding: 8px 12px; border: 1px solid #e0a800; border-radius: 6px; background: rgba(224, 168, 0, .08); font-size: 13px; }
+.rosterAlert summary { cursor: pointer; font-weight: 600; }
+.rosterAlert ul { margin: 8px 0; padding-left: 20px; }
+.rosterAlert li { margin: 2px 0; }
+.rosterAlert p { margin: 4px 0 0; }
 
 /* Targets page — year table (centers × months), quarter filter, draggable month columns */
 .yearTargets { margin-bottom: 20px; }

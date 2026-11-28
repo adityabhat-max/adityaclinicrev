@@ -5,7 +5,8 @@ import {
 } from "@/lib/db";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { editableMonths } from "@/lib/dates";
-import { personKey, planErrors, previousMonth, rosterPeople } from "@/lib/targets";
+import { personKey, planErrors, previousMonth } from "@/lib/targets";
+import { getLiveRoster } from "@/lib/liveRoster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,8 +32,8 @@ export async function GET(req: NextRequest) {
   if (!MONTH.test(month)) return NextResponse.json({ error: "Invalid month" }, { status: 400 });
   try {
     const m = `${month}-01`;
-    const [saved, savedPeople, submission, savedMonths] = await Promise.all([
-      fetchTargets(m, { fresh: true }), fetchPersonTargets(m, { fresh: true }), fetchSubmission(m), fetchTargetMonths(),
+    const [saved, savedPeople, submission, savedMonths, live] = await Promise.all([
+      fetchTargets(m, { fresh: true }), fetchPersonTargets(m, { fresh: true }), fetchSubmission(m), fetchTargetMonths(), getLiveRoster(),
     ]);
     // Month picker: the present month (the only editable one) + every earlier month with saved targets (view only).
     const present = editableMonths()[0];
@@ -45,11 +46,11 @@ export async function GET(req: NextRequest) {
       : await fetchPersonTargets(previousMonth(m), { fresh: true }).catch(() => ({}));
     const targets = Object.fromEntries(CENTERS.map((c) => [c.id, saved[c.id] ?? c.target]));
     // null = no value (not saved / nothing to copy from last month)
-    const people = Object.fromEntries(rosterPeople().map((p) => [p.name, source[personKey(p.name)] ?? null]));
+    const people = Object.fromEntries(live.people.map((p) => [p.name, source[personKey(p.name)] ?? null]));
     return NextResponse.json({
       month, months, locked, editable: !locked && month === present, targets, people,
       hasPeople: Object.keys(savedPeople).length > 0,
-      roster: rosterPeople(),
+      roster: live.people,
       submittedBy: submission?.submitted_by ?? null, submittedAt: submission?.submitted_at ?? null,
     });
   } catch (e) {
@@ -87,12 +88,13 @@ export async function POST(req: NextRequest) {
     clean[c.id] = n;
   }
   const people: Record<string, number> = {};
-  for (const p of rosterPeople()) {
+  const { people: roster } = await getLiveRoster();
+  for (const p of roster) {
     const n = valid(body.people[p.name]);
     if (n === null) return NextResponse.json({ error: `Enter a valid target for ${p.name} (0 is allowed)` }, { status: 400 });
     people[p.name] = n;
   }
-  const errs = planErrors(clean, people);
+  const errs = planErrors(clean, people, roster);
   if (errs.length) return NextResponse.json({ error: `People targets must add up to each center target. ${errs.join("; ")}` }, { status: 400 });
 
   try {

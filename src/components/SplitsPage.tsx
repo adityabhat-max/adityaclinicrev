@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Tabs from "./Tabs";
 import { useStickyTable } from "./useStickyTable";
 import ThemeToggle from "./ThemeToggle";
 import { CENTERS, type CenterId } from "@/lib/centers";
-import { personKey, rosterPeople } from "@/lib/targets";
+import { personKey, rosterPeople, type RosterPerson } from "@/lib/targets";
 import type { Role } from "@/lib/auth";
 
 interface Line {
@@ -32,15 +32,15 @@ const when = (ts: string) =>
   new Date(ts.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
 const centerName = (zenoti: string) => CENTERS.find((c) => c.zenoti.toLowerCase() === zenoti.toLowerCase())?.name ?? zenoti;
 const clinicName = (id: CenterId | null | undefined) => CENTERS.find((c) => c.id === id)?.name ?? "—";
-const PEOPLE = rosterPeople();
-const ON_ROSTER = new Map(PEOPLE.map((p) => [personKey(p.name), p.center]));
-/** "Name (Clinic)" using the person's clinic on the roster. */
-const withClinic = (name: string) => {
-  const c = ON_ROSTER.get(personKey(name.trim()));
-  return c ? `${name.trim()} (${clinicName(c)})` : name.trim();
-};
-
-export default function SplitsPage({ user }: { user: { name: string; role: Role } }) {
+export default function SplitsPage({ user, people }: { user: { name: string; role: Role }; people?: RosterPerson[] }) {
+  // live roster from the server (sheet roster + sales people auto-added from Zenoti)
+  const PEOPLE = useMemo(() => people ?? rosterPeople(), [people]);
+  const ON_ROSTER = useMemo(() => new Map(PEOPLE.map((p) => [personKey(p.name), p.center])), [PEOPLE]);
+  /** "Name (Clinic)" using the person's clinic on the roster. */
+  const withClinic = (name: string) => {
+    const c = ON_ROSTER.get(personKey(name.trim()));
+    return c ? `${name.trim()} (${clinicName(c)})` : name.trim();
+  };
   const isAdmin = user.role === "admin";
   const [log, setLog] = useState<Split[]>([]);
   const [setup, setSetup] = useState(true);
