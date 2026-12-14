@@ -269,6 +269,12 @@ export async function saveLocationTargets(month: string, plans: LocationPlan[], 
         if (!found) throw new Error(`Center ${id} not found in sales_dash.centers`);
         return found;
       };
+      // before the one-time setup SQL has run, the admin can still save location targets (no people, no "saved by")
+      const [{ ready }] = await tx<{ ready: boolean }[]>`
+        select to_regclass('sales_dash.person_targets') is not null and to_regclass('sales_dash.target_location_saves') is not null
+           and to_regclass('sales_dash.target_changes') is not null as ready`;
+      if (!ready && (mode === "owner" || plans.some((p) => p.people.length)))
+        throw new SetupMissingError(mode === "owner" ? "owner" : "people");
       const before = await peopleOf(tx, month);
       // the same person may only be under one location in a month
       const ids = new Set(plans.map((p) => p.id));
@@ -289,6 +295,7 @@ export async function saveLocationTargets(month: string, plans: LocationPlan[], 
             select count(*)::int n from sales_dash.targets where month = ${month}::date and center_id = ${cid}`;
           if (n > 0) throw new TargetsLockedError(CENTERS.find((c) => c.id === plan.id)!.name);
           await tx`insert into sales_dash.targets (month, center_id, sold_by, target) values (${month}::date, ${cid}, null, ${plan.target})`;
+          if (!ready) continue;
           await addPeople();
           await tx`insert into sales_dash.target_location_saves (month, center_id, saved_by, saved_at)
             values (${month}::date, ${cid}, ${by}, now())`;

@@ -110,7 +110,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `${e.message || "This location"} is already saved and locked. Only the owner can change it.` }, { status: 409 });
     if (e instanceof DuplicatePersonError) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof SetupMissingError)
-      return NextResponse.json({ error: "Per-location targets are not set up in the database yet (run the SQL from the README). Nothing was saved." }, { status: 500 });
+      return NextResponse.json({ error: e.message === "people"
+        ? "Saving sales people needs the one-time database setup (the SQL in the README). Until then, remove the sales people and save the location target on its own. Nothing was saved."
+        : "Changing saved targets needs the one-time database setup (the SQL in the README). Nothing was saved." }, { status: 500 });
     console.error(e);
     const msg = e instanceof Error && /permission denied/i.test(e.message)
       ? "The database login is not allowed to do this yet (run the grants from the README). Nothing was saved."
