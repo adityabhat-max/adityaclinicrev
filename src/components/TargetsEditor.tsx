@@ -6,12 +6,13 @@ import YearTargets from "./YearTargets";
 import AppHeader from "./AppHeader";
 import type { CenterId } from "@/lib/centers";
 import { monthLabel } from "@/lib/dates";
-import { locationErrors, nameKey, type LocationPlan, type PersonTarget } from "@/lib/targets";
+import { locationErrors, nameKey, type LocationPlan } from "@/lib/targets";
 import type { Role } from "@/lib/auth";
 
 interface Location {
   id: CenterId; name: string; target: number; saved: boolean; editable: boolean;
-  savedBy: string | null; savedAt: string | null; people: PersonTarget[]; fromLastMonth: boolean;
+  savedBy: string | null; savedAt: string | null; /** target null = no target yet (a person already on the list, to fill in or remove) */
+  people: { name: string; target: number | null }[]; prefilled: boolean;
 }
 interface MonthData {
   month: string; present: string; months: string[]; role: Role; locations: Location[];
@@ -32,7 +33,7 @@ const okNum = (v: string) => Number.isInteger(num(v)) && num(v) >= 0;
 let nextKey = 1;
 const draftOf = (l: Location): Draft => ({
   target: String(Math.round(l.target)),
-  people: l.people.map((p) => ({ key: nextKey++, name: p.name, target: String(Math.round(p.target)) })),
+  people: l.people.map((p) => ({ key: nextKey++, name: p.name, target: p.target == null ? "" : String(Math.round(p.target)) })),
 });
 /** A draft as it would be saved. Rows left completely empty are ignored. */
 const planOf = (id: CenterId, d: Draft): LocationPlan => ({
@@ -195,7 +196,7 @@ export default function TargetsEditor({ user, months: initialMonths }: { user: {
                           <div className="locStatus">
                             {l.saved
                               ? <>🔒 Saved{l.savedBy && <> by {l.savedBy}</>}{l.savedAt && <> · {when(l.savedAt)}</>}</>
-                              : <>Not saved yet{l.fromLastMonth && l.editable && " · people copied from last month"}</>}
+                              : <>Not saved yet{l.prefilled && l.editable && " · sales people already at this location"}</>}
                             {changed && <b className="neg"> · unsaved changes</b>}
                           </div>
                         </td>
@@ -242,6 +243,12 @@ export default function TargetsEditor({ user, months: initialMonths }: { user: {
                               onClick={() => update(l.id, (x) => ({ ...x, people: [...x.people, { key: nextKey++, name: "", target: "" }] }))}>
                               + Add sales person
                             </button>
+                            {d.people.some((r) => !blank(r.name) && blank(r.target)) && (
+                              <button type="button" className="link rowAction"
+                                onClick={() => update(l.id, (x) => ({ ...x, people: x.people.filter((r) => blank(r.name) || !blank(r.target)) }))}>
+                                Remove people without a target
+                              </button>
+                            )}
                             {!!errs.length && <span className="neg locErr">{errs[0]}</span>}
                           </td>
                         </tr>

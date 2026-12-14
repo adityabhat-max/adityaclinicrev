@@ -6,7 +6,8 @@ import {
 } from "@/lib/db";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { editableMonths } from "@/lib/dates";
-import { locationErrors, MAX_NAME, previousMonth, type LocationPlan } from "@/lib/targets";
+import { getLiveRoster } from "@/lib/liveRoster";
+import { locationErrors, MAX_NAME, nameKey, previousMonth, type LocationPlan } from "@/lib/targets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,10 +40,11 @@ export async function GET(req: NextRequest) {
   const present = editableMonths()[0];
   try {
     const m = `${month}-01`;
-    const [saved, people, saves, savedMonths, prevPeople, zenoti] = await Promise.all([
+    const [saved, people, saves, savedMonths, prevPeople, zenoti, live] = await Promise.all([
       fetchTargets(m, { fresh: true }), fetchLocationPeople(m), fetchLocationSaves(m), fetchTargetMonths(),
       fetchLocationPeople(previousMonth(m)).catch(() => ({} as Awaited<ReturnType<typeof fetchLocationPeople>>)),
       fetchSellerSales(m).catch(() => ({ names: [], sales: {} })),
+      getLiveRoster(), // the dashboard's sales-people list (roster.ts + people added from Zenoti)
     ]);
     const months = [...new Set([...(owner ? ownerMonths(present) : [present]), ...savedMonths.filter((x) => x <= present)])]
       .sort().reverse();
@@ -51,12 +53,26 @@ export async function GET(req: NextRequest) {
     const locations = CENTERS.map((c) => {
       const isSaved = saved[c.id] !== undefined;
       const editable = owner ? month <= present : month === present && !isSaved;
-      // an unsaved location starts from the standard target and last month's sales people (if any)
-      const list = isSaved ? people[c.id] ?? [] : people[c.id]?.length ? people[c.id]! : prevPeople[c.id] ?? [];
+      // A saved location shows what was saved. An unsaved one starts with the sales people already there:
+      // the dashboard's list for that location plus anyone saved there last month, with last month's target
+      // where there is one (otherwise blank, to fill in or remove).
+      let list: { name: string; target: number | null }[];
+      let prefilled = false;
+      if (isSaved || people[c.id]?.length) list = people[c.id] ?? [];
+      else {
+        const last = new Map((prevPeople[c.id] ?? []).map((p) => [nameKey(p.name), p]));
+        const seen = new Set<string>();
+        list = [];
+        for (const name of [...live.roster[c.id] ?? [], ...(prevPeople[c.id] ?? []).map((p) => p.name)]) {
+          if (seen.has(nameKey(name))) continue;
+          seen.add(nameKey(name));
+          list.push({ name: last.get(nameKey(name))?.name ?? name, target: last.get(nameKey(name))?.target ?? null });
+        }
+        prefilled = list.length > 0;
+      }
       return {
         id: c.id, name: c.name, target: saved[c.id] ?? c.target, saved: isSaved, editable,
-        savedBy: saves[c.id]?.by ?? null, savedAt: saves[c.id]?.at ?? null,
-        people: list, fromLastMonth: !isSaved && !people[c.id]?.length && !!prevPeople[c.id]?.length,
+        savedBy: saves[c.id]?.by ?? null, savedAt: saves[c.id]?.at ?? null, people: list, prefilled,
       };
     });
     return NextResponse.json({ month, present, months, role: session!.role, locations, zenoti });
