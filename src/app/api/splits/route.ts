@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySession } from "@/lib/auth";
+import { canManage, SESSION_COOKIE, verifySession } from "@/lib/auth";
 import {
   activeSplitFor, addSplit, AlreadySplitError, cancelSplit, listSplits, lookupInvoice, SetupMissingError, type InvoiceLine,
 } from "@/lib/db";
@@ -68,7 +68,7 @@ export async function GET(req: NextRequest) {
   if (!s) return NextResponse.json({ error: "Not logged in" }, { status: 401 });
   try {
     const splits = await listSplits();
-    return NextResponse.json({ setup: splits !== null, splits: splits ?? [], windowStart: splitWindowStart(), canEdit: s.role === "admin" });
+    return NextResponse.json({ setup: splits !== null, splits: splits ?? [], windowStart: splitWindowStart(), canEdit: canManage(s.role) });
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Could not load splits" }, { status: 500 });
@@ -84,7 +84,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const s = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);
   if (!s) return NextResponse.json({ error: "Not logged in" }, { status: 401 });
-  if (s.role !== "admin") return NextResponse.json({ error: "Only the admin can add or cancel splits" }, { status: 403 });
+  if (!canManage(s.role)) return NextResponse.json({ error: "Only the admin can add or cancel splits" }, { status: 403 });
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const action = body?.action;

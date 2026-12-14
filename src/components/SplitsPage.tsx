@@ -6,7 +6,7 @@ import { useStickyTable } from "./useStickyTable";
 import ThemeToggle from "./ThemeToggle";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { personKey, rosterPeople, type RosterPerson } from "@/lib/targets";
-import type { Role } from "@/lib/auth";
+import { canManage, type Role } from "@/lib/auth";
 import { NO_SALES_OWNER } from "@/lib/report";
 
 interface Line {
@@ -42,7 +42,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
     const c = ON_ROSTER.get(personKey(name.trim()));
     return c ? `${name.trim()} (${clinicName(c)})` : name.trim();
   };
-  const isAdmin = user.role === "admin";
+  const isAdmin = canManage(user.role);
   const [log, setLog] = useState<Split[]>([]);
   const [setup, setSetup] = useState(true);
   const [windowStart, setWindowStart] = useState("");

@@ -1,58 +1,65 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySession } from "@/lib/auth";
+import { canManage, SESSION_COOKIE, verifySession } from "@/lib/auth";
 import {
-  fetchPersonTargets, fetchSubmission, fetchTargetMonths, fetchTargets, PeopleCheckError, SetupMissingError, submitTargetsOnce, TargetsLockedError,
+  DuplicatePersonError, fetchLocationPeople, fetchLocationSaves, fetchSellerSales, fetchTargetMonths, fetchTargets,
+  saveLocationTargets, SetupMissingError, TargetsLockedError,
 } from "@/lib/db";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { editableMonths } from "@/lib/dates";
-import { personKey, planErrors, previousMonth } from "@/lib/targets";
-import { getLiveRoster } from "@/lib/liveRoster";
+import { locationErrors, MAX_NAME, previousMonth, type LocationPlan } from "@/lib/targets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-const MAX = 10_000_000_000;
 
-async function admin(req: NextRequest) {
+async function manager(req: NextRequest) {
   const s = await verifySession(req.cookies.get(SESSION_COOKIE)?.value);
   if (!s) return { denied: NextResponse.json({ error: "Not logged in" }, { status: 401 }) };
-  if (s.role !== "admin") return { denied: NextResponse.json({ error: "Only the admin can manage targets" }, { status: 403 }) };
+  if (!canManage(s.role)) return { denied: NextResponse.json({ error: "Only the owner or admin can manage targets" }, { status: 403 }) };
   return { session: s };
 }
 
+/** Months the owner can open and change: January of the present year up to the present month. */
+function ownerMonths(present: string): string[] {
+  const [y, m] = present.split("-").map(Number);
+  return Array.from({ length: m }, (_, i) => `${y}-${String(m - i).padStart(2, "0")}`); // newest first
+}
+
 /**
- * GET ?month=YYYY-MM → center + sales-person targets.
- * Locked: the saved values. Open: Daily Report center targets, and last month's saved person targets as a starting point.
+ * GET ?month=YYYY-MM → each location's target, sales people and save status, plus Zenoti names for the name check.
+ * Admin: the present month; a location is editable until it is saved. Owner: every location, any month this year.
  */
 export async function GET(req: NextRequest) {
-  const { denied } = await admin(req);
+  const { denied, session } = await manager(req);
   if (denied) return denied;
+  const owner = session!.role === "owner";
   const month = req.nextUrl.searchParams.get("month") ?? "";
   if (!MONTH.test(month)) return NextResponse.json({ error: "Invalid month" }, { status: 400 });
+  const present = editableMonths()[0];
   try {
     const m = `${month}-01`;
-    const [saved, savedPeople, submission, savedMonths, live] = await Promise.all([
-      fetchTargets(m, { fresh: true }), fetchPersonTargets(m, { fresh: true }), fetchSubmission(m), fetchTargetMonths(), getLiveRoster(),
+    const [saved, people, saves, savedMonths, prevPeople, zenoti] = await Promise.all([
+      fetchTargets(m, { fresh: true }), fetchLocationPeople(m), fetchLocationSaves(m), fetchTargetMonths(),
+      fetchLocationPeople(previousMonth(m)).catch(() => ({} as Awaited<ReturnType<typeof fetchLocationPeople>>)),
+      fetchSellerSales(m).catch(() => ({ names: [], sales: {} })),
     ]);
-    // Month picker: the present month (the only editable one) + every earlier month with saved targets (view only).
-    const present = editableMonths()[0];
-    const months = [present, ...savedMonths.filter((x) => x < present)];
-    const locked = Object.keys(saved).length > 0 || Object.keys(savedPeople).length > 0 || !!submission;
-    if (!locked && month !== present)
-      return NextResponse.json({ error: "No targets were saved for that month" }, { status: 404 });
-    const source: Record<string, number> = locked
-      ? savedPeople
-      : await fetchPersonTargets(previousMonth(m), { fresh: true }).catch(() => ({}));
-    const targets = Object.fromEntries(CENTERS.map((c) => [c.id, saved[c.id] ?? c.target]));
-    // null = no value (not saved / nothing to copy from last month)
-    const people = Object.fromEntries(live.people.map((p) => [p.name, source[personKey(p.name)] ?? null]));
-    return NextResponse.json({
-      month, months, locked, editable: !locked && month === present, targets, people,
-      hasPeople: Object.keys(savedPeople).length > 0,
-      roster: live.people,
-      submittedBy: submission?.submitted_by ?? null, submittedAt: submission?.submitted_at ?? null,
+    const months = [...new Set([...(owner ? ownerMonths(present) : [present]), ...savedMonths.filter((x) => x <= present)])]
+      .sort().reverse();
+    if (!months.includes(month)) return NextResponse.json({ error: "No targets were saved for that month" }, { status: 404 });
+
+    const locations = CENTERS.map((c) => {
+      const isSaved = saved[c.id] !== undefined;
+      const editable = owner ? month <= present : month === present && !isSaved;
+      // an unsaved location starts from the standard target and last month's sales people (if any)
+      const list = isSaved ? people[c.id] ?? [] : people[c.id]?.length ? people[c.id]! : prevPeople[c.id] ?? [];
+      return {
+        id: c.id, name: c.name, target: saved[c.id] ?? c.target, saved: isSaved, editable,
+        savedBy: saves[c.id]?.by ?? null, savedAt: saves[c.id]?.at ?? null,
+        people: list, fromLastMonth: !isSaved && !people[c.id]?.length && !!prevPeople[c.id]?.length,
+      };
     });
+    return NextResponse.json({ month, present, months, role: session!.role, locations, zenoti });
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Could not load targets" }, { status: 500 });
@@ -60,56 +67,53 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * POST { month: "YYYY-MM", targets: { VV: 17500000, ... all 18 centers }, people: { "<roster name>": 1000000, ... everyone } }
- * Once, for the present month only. Each center's people must add up to exactly its center target.
+ * POST { month: "YYYY-MM", locations: [{ id, target, people: [{ name, target }] }] }
+ * Admin: present month, locations not saved yet; each is locked once saved.
+ * Owner: any month this year up to the present one, any location (changes are logged).
+ * People are optional; when given they must add up to exactly the location target.
  */
 export async function POST(req: NextRequest) {
-  const { denied, session } = await admin(req);
+  const { denied, session } = await manager(req);
   if (denied) return denied;
+  const owner = session!.role === "owner";
+  const present = editableMonths()[0];
 
-  const body = (await req.json().catch(() => null)) as
-    { month?: string; targets?: Record<string, unknown>; people?: Record<string, unknown> } | null;
-  if (!body?.month || !MONTH.test(body.month) || !body.targets || typeof body.targets !== "object"
-      || !body.people || typeof body.people !== "object")
+  const body = (await req.json().catch(() => null)) as { month?: unknown; locations?: unknown } | null;
+  const month = typeof body?.month === "string" ? body.month : "";
+  if (!MONTH.test(month) || !Array.isArray(body?.locations) || !body.locations.length || body.locations.length > CENTERS.length)
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-  if (!editableMonths().includes(body.month))
-    return NextResponse.json({ error: "Targets can only be submitted for the present month" }, { status: 400 });
+  if (owner ? !ownerMonths(present).includes(month) : month !== present)
+    return NextResponse.json({ error: owner ? "Pick a month of this year, up to the present month" : "Targets can only be saved for the present month" }, { status: 400 });
 
-  const valid = (v: unknown) => {
-    if (v === null || v === undefined || String(v).trim() === "") return null;
-    const n = Number(v);
-    return Number.isFinite(n) && n >= 0 && n <= MAX ? Math.round(n) : null;
-  };
-
-  const clean = {} as Record<CenterId, number>;
-  for (const c of CENTERS) {
-    const n = valid(body.targets[c.id]);
-    if (n === null) return NextResponse.json({ error: `Enter a valid target for ${c.name}` }, { status: 400 });
-    clean[c.id] = n;
+  const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+  const plans: LocationPlan[] = [];
+  for (const raw of body.locations as { id?: unknown; target?: unknown; people?: unknown }[]) {
+    const id = CENTERS.find((c) => c.id === raw?.id)?.id as CenterId | undefined;
+    if (!id) return NextResponse.json({ error: "Unknown location" }, { status: 400 });
+    if (plans.some((p) => p.id === id)) return NextResponse.json({ error: "A location is listed twice" }, { status: 400 });
+    if (!Array.isArray(raw.people) || raw.people.length > 200) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    plans.push({
+      id, target: num(raw.target),
+      people: (raw.people as { name?: unknown; target?: unknown }[]).map((p) => ({
+        name: typeof p?.name === "string" ? p.name.trim().slice(0, MAX_NAME + 1) : "", target: num(p?.target),
+      })),
+    });
   }
-  const people: Record<string, number> = {};
-  const { people: roster } = await getLiveRoster();
-  for (const p of roster) {
-    const n = valid(body.people[p.name]);
-    if (n === null) return NextResponse.json({ error: `Enter a valid target for ${p.name} (0 is allowed)` }, { status: 400 });
-    people[p.name] = n;
-  }
-  const errs = planErrors(clean, people, roster);
-  if (errs.length) return NextResponse.json({ error: `People targets must add up to each center target. ${errs.join("; ")}` }, { status: 400 });
+  const errs = plans.flatMap(locationErrors);
+  if (errs.length) return NextResponse.json({ error: errs.join("; ") }, { status: 400 });
 
   try {
-    await submitTargetsOnce(`${body.month}-01`, clean, people, session!.email);
+    await saveLocationTargets(`${month}-01`, plans, session!.email, owner ? "owner" : "admin");
     return NextResponse.json({ ok: true });
   } catch (e) {
     if (e instanceof TargetsLockedError)
-      return NextResponse.json({ error: "Targets for this month were already submitted and are locked" }, { status: 409 });
+      return NextResponse.json({ error: `${e.message || "This location"} is already saved and locked. Only the owner can change it.` }, { status: 409 });
+    if (e instanceof DuplicatePersonError) return NextResponse.json({ error: e.message }, { status: 400 });
     if (e instanceof SetupMissingError)
-      return NextResponse.json({ error: "Target submissions are not set up in the database yet (sales_dash.target_submissions)." }, { status: 500 });
-    if (e instanceof PeopleCheckError)
-      return NextResponse.json({ error: "The database still only accepts people from sales_dash.sales_owners. Run the one-line SQL from the README (drop targets_sold_by_fkey) and submit again. Nothing was saved." }, { status: 500 });
+      return NextResponse.json({ error: "Per-location targets are not set up in the database yet (run the SQL from the README). Nothing was saved." }, { status: 500 });
     console.error(e);
     const msg = e instanceof Error && /permission denied/i.test(e.message)
-      ? "The database login is not allowed to add targets yet (grant INSERT on sales_dash.targets)."
+      ? "The database login is not allowed to do this yet (run the grants from the README). Nothing was saved."
       : "Could not save targets";
     return NextResponse.json({ error: msg }, { status: 500 });
   }

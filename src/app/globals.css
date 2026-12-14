@@ -106,7 +106,13 @@ tr.cancelled td { opacity: .6; }
 .yearTable th.current { background: #2e5c8a; }
 .yearTable td.current { background: var(--sub); font-weight: 600; }
 .thNote { font-size: 10px; font-weight: 400; opacity: .85; }
-.targetsTable { max-width: 820px; }
+.targetsTable { max-width: 1100px; }
+.targetsTable .locStatus { font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+.targetsTable .locErr { margin-left: 12px; font-size: 12px; }
+.nameInput { width: 260px; max-width: 100%; padding: 3px 6px; }
+.nameInput.bad { border-color: var(--neg); }
+button.mini { padding: 3px 10px; font-size: 12px; }
+.monthTag select { margin-left: 6px; }
 .targetsTable tr.centerRow td { border-top: 2px solid var(--line); }
 .targetsTable td.person { padding-left: 24px; }
 .targetInput.bad { border-color: var(--neg); }
@@ -116,7 +122,7 @@ tr.cancelled td { opacity: .6; }
 .lockNote { border-color: var(--neg); }
 .who { color: var(--text); font-weight: 600; }
 .badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px; margin-left: 4px; vertical-align: 1px; }
-.badge.admin { background: #c0392b; color: #fff; } .badge.viewer { background: var(--line); color: var(--text); }
+.badge.admin { background: #c0392b; color: #fff; } .badge.owner { background: #6c3fb5; color: #fff; } .badge.viewer { background: var(--line); color: var(--text); }
 .adminBar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; font-size: 13px; }
 button.primary { background: var(--head); color: var(--head-text); border-color: var(--head); cursor: pointer; }
 button:disabled { opacity: .6; cursor: default; }

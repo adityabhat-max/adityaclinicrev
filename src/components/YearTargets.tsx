@@ -99,7 +99,7 @@ export default function YearTargets({ refreshKey }: { refreshKey: number }) {
                   onDragEnd={() => { setDragging(null); setOver(null); }}
                   title="Drag to move this month">
                   <span className="grip" aria-hidden>⠿</span> {monthLabel(`${m}-01`)}
-                  {m === data.present && <div className="thNote">{data.submitted ? "current" : "current · not submitted"}</div>}
+                  {m === data.present && <div className="thNote">{data.submitted ? "current" : "current · not all saved"}</div>}
                 </th>
               ))}
             </tr>

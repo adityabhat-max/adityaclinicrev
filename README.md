@@ -5,14 +5,15 @@ Live version of the "Daily Report" Google Sheet, built on Zenoti data in Supabas
 - Calculation rules (and the sheet bugs it reproduces): [SHEET_LOGIC.md](SHEET_LOGIC.md), [src/lib/compat.ts](src/lib/compat.ts)
 - Engine: [src/lib/report.ts](src/lib/report.ts) — tests in `report.test.ts`
 - Centers + default targets: [src/lib/centers.ts](src/lib/centers.ts) · Sales-owner roster: [src/lib/roster.ts](src/lib/roster.ts)
-- Monthly targets edited by the admin are stored in `sales_dash.targets`; months without saved targets use the defaults.
+- Monthly targets are saved per location in `sales_dash.targets` (sales people in `sales_dash.person_targets`); unsaved locations use the defaults.
 
 ## Logins
-Two accounts, configured by environment variables (password hashes only):
-- **Admin** (`ADMIN_EMAIL`) — views everything and can edit targets.
+Three accounts, configured by environment variables (password hashes only):
+- **Owner** (`OWNER_EMAIL`) — everything the admin can do, and the only one who can change targets after they are saved.
+- **Admin** (`ADMIN_EMAIL`) — views everything, saves each location's targets once, adds splits.
 - **Viewer** (`VIEWER_EMAIL`) — view only.
 
-Change a password: `node scripts/hash-password.cjs "new-password"` and put the output in `ADMIN_PASSWORD_HASH` / `VIEWER_PASSWORD_HASH`.
+Change a password: `node scripts/hash-password.cjs "new-password"` and put the output in `OWNER_PASSWORD_HASH` / `ADMIN_PASSWORD_HASH` / `VIEWER_PASSWORD_HASH`.
 
 ## Run locally
 Requires Node.js 20+.
@@ -27,7 +28,7 @@ Audit against the raw Zenoti data (every rupee accounted for): `npx tsx scripts/
 ## Deploy (Vercel)
 1. Import the GitHub repo in Vercel (framework: Next.js, no build settings needed).
 2. Project → Settings → Environment Variables: add every variable from `.env.example`
-   (`DATABASE_URL`, `AUTH_SECRET`, `ADMIN_*`, `VIEWER_*`, optional `SHEET_COMPAT` — empty = match the sheet, `off` = independent logic) with the values from your `.env.local`.
+   (`DATABASE_URL`, `AUTH_SECRET`, `OWNER_*`, `ADMIN_*`, `VIEWER_*`, optional `SHEET_COMPAT` — empty = match the sheet, `off` = independent logic) with the values from your `.env.local`.
 3. Deploy.
 
 ## Database permissions
@@ -35,8 +36,8 @@ The app's Postgres role needs:
 ```sql
 grant usage on schema sales_dash to dashboard_ro;
 grant select on all tables in schema sales_dash to dashboard_ro;
-grant insert on sales_dash.targets to dashboard_ro;            -- admin submits targets (once per month)
-revoke update, delete on sales_dash.targets from dashboard_ro; -- so submitted targets can't be changed by the app
+grant insert on sales_dash.targets to dashboard_ro;            -- admin saves targets (once per location)
+-- (update/delete for the owner login: see "Per-location targets" below)
 
 -- record of who submitted each month's targets and when
 create table if not exists sales_dash.target_submissions (
@@ -85,9 +86,58 @@ grant update (cancelled_by, cancelled_at, cancel_reason) on sales_dash.invoice_s
 Until this table exists the tab shows "not set up" and the dashboard is unaffected. With no active splits every
 figure is exactly what it was before this feature.
 
-## Changing locked targets (owner only)
-Targets are submitted once per month from the Targets page and are then locked. To change them, the owner edits
-them in the Supabase SQL Editor, e.g.:
+## Per-location targets and the owner login (setup, once)
+Run in the Supabase SQL Editor (safe to run again):
+```sql
+-- sales people with targets, under a location (names typed as in Zenoti; matched without caring about case)
+create table if not exists sales_dash.person_targets (
+  id        bigserial primary key,
+  month     date not null check (month = date_trunc('month', month)::date),
+  center_id text not null references sales_dash.centers(center_id),
+  name      text not null check (length(trim(name)) between 1 and 120),
+  target    numeric not null check (target >= 0)
+);
+create unique index if not exists person_targets_uq on sales_dash.person_targets (month, lower(trim(name)));
+
+-- who saved each location, and when (a saved location is locked for the admin)
+create table if not exists sales_dash.target_location_saves (
+  month     date not null,
+  center_id text not null references sales_dash.centers(center_id),
+  saved_by  text not null,
+  saved_at  timestamptz not null default now(),
+  primary key (month, center_id)
+);
+
+-- every change the owner makes to saved targets (old → new, who, when)
+create table if not exists sales_dash.target_changes (
+  id         bigserial primary key,
+  month      date not null,
+  center_id  text,
+  name       text,             -- null = the location target itself
+  old_target numeric,          -- null = added
+  new_target numeric,          -- null = removed
+  changed_by text not null,
+  changed_at timestamptz not null default now()
+);
+
+grant select, insert on sales_dash.person_targets, sales_dash.target_location_saves, sales_dash.target_changes to dashboard_ro;
+grant usage on sequence sales_dash.person_targets_id_seq, sales_dash.target_changes_id_seq to dashboard_ro;
+-- the owner login replaces saved targets; the app only allows this for the owner, and logs it
+grant update, delete on sales_dash.targets, sales_dash.person_targets to dashboard_ro;
+grant update on sales_dash.target_location_saves to dashboard_ro;
+```
+Until this is run, the Targets page still opens but saving says "not set up", and the dashboard is unaffected.
+
+How targets work:
+- Each location is saved on its own (or several at once with "Save all"). Admin: present month only, and a
+  location is locked once saved.
+- **Owner** (`OWNER_EMAIL`): can change any location's targets, saved or not, in any month of the present year.
+  Every change is written to `sales_dash.target_changes`.
+- Sales people are optional. When given, they must add up to exactly the location target. A person can only be
+  under one location per month. They are display only: they never change a location's or the total's figures.
+
+## Changing targets directly in the database
+The owner login can change any target on the Targets page. If ever needed, they can also be changed in the Supabase SQL Editor, e.g.:
 ```sql
 -- change one center
 update sales_dash.targets t set target = 1000000
@@ -101,4 +151,4 @@ update sales_dash.targets set target = 500000 where month = '2026-11-01' and sol
 delete from sales_dash.targets where month = '2026-11-01';
 delete from sales_dash.target_submissions where month = '2026-11-01';
 ```
-The admin can only submit targets for the present month.
+The admin can only save targets for the present month.

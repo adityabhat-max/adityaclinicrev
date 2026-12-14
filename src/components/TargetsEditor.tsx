@@ -5,49 +5,69 @@ import Tabs from "./Tabs";
 import { useStickyTable } from "./useStickyTable";
 import YearTargets from "./YearTargets";
 import ThemeToggle from "./ThemeToggle";
-import { CENTERS, type CenterId } from "@/lib/centers";
+import type { CenterId } from "@/lib/centers";
 import { monthLabel } from "@/lib/dates";
-import { planErrors, type RosterPerson } from "@/lib/targets";
+import { locationErrors, nameKey, type LocationPlan, type PersonTarget } from "@/lib/targets";
 import type { Role } from "@/lib/auth";
 
-interface MonthData {
-  month: string; months: string[]; locked: boolean; editable: boolean; targets: Record<CenterId, number>;
-  people: Record<string, number | null>; hasPeople: boolean; roster: RosterPerson[];
-  submittedBy: string | null; submittedAt: string | null;
+interface Location {
+  id: CenterId; name: string; target: number; saved: boolean; editable: boolean;
+  savedBy: string | null; savedAt: string | null; people: PersonTarget[]; fromLastMonth: boolean;
 }
+interface MonthData {
+  month: string; present: string; months: string[]; role: Role; locations: Location[];
+  zenoti: { names: string[]; sales: Record<string, number> };
+}
+interface Row { key: number; name: string; target: string }
+interface Draft { target: string; people: Row[] }
 
 const when = (ts: string) =>
   // Postgres sends "2026-11-19 10:54:14.469+00"; browsers need "T" and a "+00:00" offset
   new Date(ts.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
 
 const inr = (n: number) => `${n < 0 ? "-" : ""}₹${Math.round(Math.abs(n)).toLocaleString("en-US")}`;
-const num = (v: string | undefined) => Number(String(v ?? "").replace(/,/g, ""));
-const blank = (v: string | undefined) => String(v ?? "").trim() === "";
-const okNum = (v: string | undefined) => !blank(v) && Number.isFinite(num(v)) && num(v) >= 0;
+const num = (v: string) => (v.trim() === "" ? NaN : Number(v.replace(/,/g, "")));
+const blank = (v: string) => v.trim() === "";
+const okNum = (v: string) => Number.isInteger(num(v)) && num(v) >= 0;
 
-export default function TargetsEditor({ user, months }: { user: { name: string; role: Role }; months: string[] }) {
-  const present = months[0]; // the only month that can ever be edited
-  const month = present; // the form below is for the present month only; earlier months are in the year table
+let nextKey = 1;
+const draftOf = (l: Location): Draft => ({
+  target: String(Math.round(l.target)),
+  people: l.people.map((p) => ({ key: nextKey++, name: p.name, target: String(Math.round(p.target)) })),
+});
+/** A draft as it would be saved. Rows left completely empty are ignored. */
+const planOf = (id: CenterId, d: Draft): LocationPlan => ({
+  id, target: num(d.target),
+  people: d.people.filter((r) => !(blank(r.name) && blank(r.target))).map((r) => ({ name: r.name.trim(), target: num(r.target) })),
+});
+const same = (a: LocationPlan, b: LocationPlan) => JSON.stringify(a) === JSON.stringify(b);
+
+export default function TargetsEditor({ user, months: initialMonths }: { user: { name: string; role: Role }; months: string[] }) {
+  const isOwner = user.role === "owner";
+  const [month, setMonth] = useState(initialMonths[0]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [data, setData] = useState<MonthData | null>(null);
-  const [draft, setDraft] = useState<Record<string, string>>({});   // center id → value
-  const [pdraft, setPdraft] = useState<Record<string, string>>({}); // person name → value
+  const [drafts, setDrafts] = useState<Partial<Record<CenterId, Draft>>>({});
+  const [loaded, setLoaded] = useState<Partial<Record<CenterId, LocationPlan>>>({});
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<CenterId | "all" | null>(null);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
 
-  const load = useCallback(async (m: string) => {
-    setLoading(true); setError(""); setDone("");
-    const res = await fetch(`/api/targets?month=${m}`, { cache: "no-store" });
+  const load = useCallback(async (m: string, keepMessage = false) => {
+    setLoading(true); setError(""); if (!keepMessage) setDone("");
+    const get = () => fetch(`/api/targets?month=${m}`, { cache: "no-store" });
+    let res = await get();
+    if (res.status >= 500) res = await get(); // a dropped database connection: one more try
     if (res.status === 401) { window.location.href = "/login"; return; }
     const j = await res.json().catch(() => ({}));
     setLoading(false);
     if (!res.ok) { setError(j.error ?? "Could not load targets"); setData(null); return; }
     const d = j as MonthData;
     setData(d);
-    setDraft(Object.fromEntries(CENTERS.map((c) => [c.id, String(Math.round(d.targets[c.id] ?? 0))])));
-    setPdraft(Object.fromEntries(d.roster.map((p) => [p.name, d.people[p.name] == null ? "" : String(Math.round(d.people[p.name]!))])));
+    const ds = Object.fromEntries(d.locations.map((l) => [l.id, draftOf(l)])) as Record<CenterId, Draft>;
+    setDrafts(ds);
+    setLoaded(Object.fromEntries(d.locations.map((l) => [l.id, planOf(l.id, ds[l.id])])));
   }, []);
 
   useEffect(() => { load(month); }, [month, load]);
@@ -55,49 +75,46 @@ export default function TargetsEditor({ user, months }: { user: { name: string; 
   const tableRef = useRef<HTMLDivElement>(null);
   useStickyTable(tableRef, !!data && !loading);
 
-  const editable = !!data?.editable;
-  const showPeople = editable || !!data?.hasPeople; // past months without people targets: centers only
-  const isPast = month < present;
-  const centerVal = (id: CenterId) => (editable ? num(draft[id]) || 0 : data?.targets[id] ?? 0);
-  const personVal = (name: string) => (editable ? num(pdraft[name]) || 0 : data?.people[name] ?? 0);
-  const roster = useMemo(() => data?.roster ?? [], [data]);
-  const peopleOf = (id: CenterId) => roster.filter((p) => p.center === id);
-  const peopleSum = (id: CenterId) => peopleOf(id).reduce((s, p) => s + personVal(p.name), 0);
-
-  const total = CENTERS.reduce((s, c) => s + centerVal(c.id), 0);
-  const peopleTotal = roster.reduce((s, p) => s + personVal(p.name), 0);
-  const mismatched = CENTERS.filter((c) => Math.round(peopleSum(c.id)) !== Math.round(centerVal(c.id))).length;
-  const missing = roster.filter((p) => !okNum(pdraft[p.name])).length;
+  const zenotiNames = useMemo(() => new Map((data?.zenoti.names ?? []).map((n) => [nameKey(n), n])), [data]);
   const label = monthLabel(`${month}-01`);
+  const locations = data?.locations ?? [];
 
-  async function submit() {
-    const targets = {} as Record<CenterId, number>;
-    for (const c of CENTERS) {
-      if (!okNum(draft[c.id])) { setError(`Enter a valid target for ${c.name}`); return; }
-      targets[c.id] = Math.round(num(draft[c.id]));
-    }
-    const people: Record<string, number> = {};
-    for (const p of roster) {
-      if (!okNum(pdraft[p.name])) { setError(`Enter a target for ${p.name} (0 is allowed)`); return; }
-      people[p.name] = Math.round(num(pdraft[p.name]));
-    }
-    const errs = planErrors(targets, people, roster);
-    if (errs.length) { setError(`People targets must add up to each center target. ${errs.join("; ")}`); return; }
+  const update = (id: CenterId, f: (d: Draft) => Draft) => setDrafts((all) => ({ ...all, [id]: f(all[id]!) }));
+  const setPerson = (id: CenterId, key: number, patch: Partial<Row>) =>
+    update(id, (d) => ({ ...d, people: d.people.map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
 
+  const planFor = (id: CenterId) => planOf(id, drafts[id] ?? { target: "", people: [] });
+  const errorsFor = (id: CenterId) => locationErrors(planFor(id));
+  const dirty = (id: CenterId) => !!loaded[id] && !same(planFor(id), loaded[id]!);
+  /** Locations the "save all" button covers: admin → every unsaved one; owner → every one with changes. */
+  const pending = locations.filter((l) => l.editable && (isOwner ? dirty(l.id) || !l.saved : !l.saved));
+
+  const lockText = isOwner
+    ? "This changes saved targets. The change is logged with your name and the time."
+    : "After saving, it is locked. Only the owner can change it.";
+
+  async function save(ids: CenterId[]) {
+    setError(""); setDone("");
+    const plans = ids.map(planFor);
+    const errs = plans.flatMap(locationErrors);
+    if (errs.length) { setError(errs.join("; ")); return; }
+    const names = ids.map((id) => locations.find((l) => l.id === id)!.name);
+    const total = plans.reduce((s, p) => s + p.target, 0);
     const ok = window.confirm(
-      `Submit targets for ${label}?\n\nCenters total: ${inr(total)}\nSales people: ${roster.length}\n\n`
-      + "After submitting, center AND sales-person targets are locked and cannot be changed — not even by the admin.");
+      `Save targets for ${label}?\n\n${names.length === 1 ? names[0] : `${names.length} locations: ${names.join(", ")}`}\n`
+      + `Target${names.length === 1 ? "" : "s total"}: ${inr(total)}\nSales people: ${plans.reduce((s, p) => s + p.people.length, 0)}\n\n${lockText}`);
     if (!ok) return;
-    setSaving(true); setError("");
+    setBusy(ids.length === 1 ? ids[0] : "all");
     const res = await fetch("/api/targets", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, targets, people }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, locations: plans }),
     });
     const j = await res.json().catch(() => ({}));
-    setSaving(false);
-    if (!res.ok) { setError(j.error ?? "Could not save targets"); if (res.status === 409) load(month); return; }
-    await load(month);
-    setRefreshKey((k) => k + 1); // year table picks up the submitted month
-    setDone(`Targets for ${label} submitted and locked.`);
+    setBusy(null);
+    if (res.status === 401) { window.location.href = "/login"; return; }
+    if (!res.ok) { setError(j.error ?? "Could not save targets"); if (res.status === 409) load(month, true); return; }
+    setDone(`Saved ${names.length === 1 ? names[0] : `${names.length} locations`} for ${label}.`);
+    await load(month, true);
+    setRefreshKey((k) => k + 1); // year table picks up the change
   }
 
   const logout = async () => { await fetch("/api/auth/logout", { method: "POST" }); window.location.href = "/login"; };
@@ -107,6 +124,21 @@ export default function TargetsEditor({ user, months }: { user: { name: string; 
       onChange={(e) => onChange(e.target.value)} aria-label={aria} />
   );
 
+  /** Does a typed name exist in Zenoti (any case)? Shows the person's Zenoti sales this month. */
+  const zenotiCheck = (name: string) => {
+    if (blank(name)) return null;
+    const exact = zenotiNames.get(nameKey(name));
+    if (!exact) return <span className="neg">✗ not found in Zenoti</span>;
+    const sales = data?.zenoti.sales[nameKey(name)] ?? 0;
+    return (
+      <span className="pos" title={exact !== name.trim() ? `In Zenoti as "${exact}"` : undefined}>
+        ✓ {inr(sales)}{exact !== name.trim() && <span className="muted"> · as “{exact}”</span>}
+      </span>
+    );
+  };
+
+  const total = locations.reduce((s, l) => s + (num(drafts[l.id]?.target ?? "") || 0), 0);
+
   return (
     <main>
       <header className="top">
@@ -115,7 +147,13 @@ export default function TargetsEditor({ user, months }: { user: { name: string; 
       </header>
 
       <section className="filters">
-        <div className="monthTag">Editable month<b>{label}</b></div>
+        {isOwner && data ? (
+          <label className="monthTag">Month
+            <select value={month} onChange={(e) => setMonth(e.target.value)} disabled={loading || !!busy}>
+              {data.months.map((m) => <option key={m} value={m}>{monthLabel(`${m}-01`)}</option>)}
+            </select>
+          </label>
+        ) : <div className="monthTag">Editable month<b>{label}</b></div>}
         <Tabs active="targets" role={user.role} />
       </section>
 
@@ -125,81 +163,122 @@ export default function TargetsEditor({ user, months }: { user: { name: string; 
 
       <YearTargets refreshKey={refreshKey} />
 
-      <h2 className="formTitle">{label} — {data?.editable ? "submit targets (one time)" : "submitted targets"}</h2>
+      <h2 className="formTitle">{label} — targets by location</h2>
       {loading && <p className="muted">Loading…</p>}
       {error && <p className="error">{error}</p>}
       {done && <p className="pos">{done}</p>}
 
       {data && !loading && (
         <>
-          <p className={data.locked ? "lockNote" : "openNote"}>
-            {isPast && !data.submittedAt
-              ? <>🔒 {label} is a past month — targets are view only. To change them, contact the dashboard owner.</>
-              : data.locked
-              ? <>🔒 Targets for {label} are locked
-                  {data.submittedAt ? <> — submitted by <b>{data.submittedBy}</b> on <b>{when(data.submittedAt)}</b></> : " (set in the database)"}.
-                  {" "}To change them, contact the dashboard owner.</>
-              : <>Targets for {label} have not been submitted yet. Center targets start from the standard monthly targets;
-                  sales-person targets start from last month where saved. Each center&apos;s people must add up to exactly
-                  the center target. You can submit once — after that centers and people are locked.</>}
+          <p className="openNote">
+            {isOwner
+              ? <>As the owner you can change any location&apos;s targets in any month, even after they are saved. Every change is logged.</>
+              : <>Each location is saved on its own (or use &quot;Save all&quot;). Once a location is saved it is locked, and only the owner can change it.</>}
+            {" "}Sales people are optional. Type their names exactly as in Zenoti (upper/lower case doesn&apos;t matter).
+            If you add people, their targets must add up to exactly the location target. Sales people don&apos;t change the dashboard&apos;s location numbers.
           </p>
+
+          <datalist id="zenoti-names">
+            {data.zenoti.names.map((n) => <option key={n} value={n} />)}
+          </datalist>
 
           <div className="tableWrap targetsTable" ref={tableRef}>
             <table>
               <thead>
-                <tr><th>S.No.</th><th className="l">{showPeople ? "Center / Sales person" : "Center"}</th><th>Target ({label})</th>
-                  {showPeople && <><th>People total</th><th>Check</th></>}</tr>
+                <tr><th>S.No.</th><th className="l">Location / Sales person</th><th>Target ({label})</th>
+                  <th>People total</th><th>Check</th><th className="l">Zenoti sales this month</th><th></th></tr>
               </thead>
               <tbody>
-                {CENTERS.map((c, i) => {
-                  const diff = peopleSum(c.id) - centerVal(c.id);
-                  const matches = Math.round(diff) === 0;
+                {locations.map((l, i) => {
+                  const d = drafts[l.id];
+                  if (!d) return null;
+                  const plan = planFor(l.id);
+                  const errs = errorsFor(l.id);
+                  const peopleSum = plan.people.reduce((s, p) => s + (Number.isFinite(p.target) ? p.target : 0), 0);
+                  const diff = peopleSum - (Number.isFinite(plan.target) ? plan.target : 0);
+                  const changed = dirty(l.id);
+                  const canSave = l.editable && !errs.length && (isOwner ? changed || !l.saved : !l.saved);
                   return (
-                    <Fragment key={c.id}>
+                    <Fragment key={l.id}>
                       <tr className="centerRow">
                         <td>{i + 1}</td>
-                        <td className="l"><b>{c.name}</b></td>
-                        <td>{editable
-                          ? input(draft[c.id] ?? "", (v) => setDraft((d) => ({ ...d, [c.id]: v })), `Target for ${c.name}`, !okNum(draft[c.id]))
-                          : inr(centerVal(c.id))}</td>
-                        {showPeople && <>
-                          <td>{inr(peopleSum(c.id))}</td>
-                          <td className={matches ? "pos" : "neg"}>
-                            {matches ? "✓ adds up" : diff < 0 ? `${inr(-diff)} short` : `${inr(diff)} over`}
-                          </td>
-                        </>}
+                        <td className="l">
+                          <b>{l.name}</b>
+                          <div className="locStatus">
+                            {l.saved
+                              ? <>🔒 Saved{l.savedBy && <> by {l.savedBy}</>}{l.savedAt && <> · {when(l.savedAt)}</>}</>
+                              : <>Not saved yet{l.fromLastMonth && l.editable && " · people copied from last month"}</>}
+                            {changed && <b className="neg"> · unsaved changes</b>}
+                          </div>
+                        </td>
+                        <td>{l.editable
+                          ? input(d.target, (v) => update(l.id, (x) => ({ ...x, target: v })), `Target for ${l.name}`, !okNum(d.target))
+                          : inr(l.target)}</td>
+                        <td>{plan.people.length ? inr(peopleSum) : "—"}</td>
+                        <td className={!plan.people.length ? "muted" : diff === 0 ? "pos" : "neg"}>
+                          {!plan.people.length ? "no people" : diff === 0 ? "✓ adds up" : diff < 0 ? `${inr(-diff)} short` : `${inr(diff)} over`}
+                        </td>
+                        <td></td>
+                        <td>{l.editable && (
+                          <button type="button" className="primary mini" disabled={!canSave || !!busy}
+                            title={errs.length ? errs.join("; ") : undefined} onClick={() => save([l.id])}>
+                            {busy === l.id ? "Saving…" : l.saved ? "Save changes" : "Save"}
+                          </button>
+                        )}</td>
                       </tr>
-                      {showPeople && peopleOf(c.id).map((p) => (
-                        <tr key={p.name} className="sub">
+                      {d.people.map((r) => (
+                        <tr key={r.key} className="sub">
                           <td></td>
-                          <td className="l person">{p.name}</td>
-                          <td>{editable
-                            ? input(pdraft[p.name] ?? "", (v) => setPdraft((d) => ({ ...d, [p.name]: v })), `Target for ${p.name}`, !okNum(pdraft[p.name]))
-                            : data.people[p.name] == null ? "—" : inr(data.people[p.name]!)}</td>
+                          <td className="l person">{l.editable
+                            ? <input className={`nameInput${blank(r.name) && !blank(r.target) ? " bad" : ""}`} list="zenoti-names" value={r.name}
+                                placeholder="Name as in Zenoti" maxLength={120} aria-label={`Sales person at ${l.name}`}
+                                onChange={(e) => setPerson(l.id, r.key, { name: e.target.value })} />
+                            : r.name}</td>
+                          <td>{l.editable
+                            ? input(r.target, (v) => setPerson(l.id, r.key, { target: v }), `Target for ${r.name || "sales person"}`,
+                                !blank(r.name) && !okNum(r.target))
+                            : inr(num(r.target))}</td>
                           <td></td><td></td>
+                          <td className="l">{zenotiCheck(r.name)}</td>
+                          <td>{l.editable && (
+                            <button type="button" className="link" aria-label={`Remove ${r.name || "row"}`}
+                              onClick={() => update(l.id, (x) => ({ ...x, people: x.people.filter((p) => p.key !== r.key) }))}>✕</button>
+                          )}</td>
                         </tr>
                       ))}
+                      {l.editable && (
+                        <tr className="sub">
+                          <td></td>
+                          <td className="l person" colSpan={6}>
+                            <button type="button" className="link"
+                              onClick={() => update(l.id, (x) => ({ ...x, people: [...x.people, { key: nextKey++, name: "", target: "" }] }))}>
+                              + Add sales person
+                            </button>
+                            {!!errs.length && <span className="neg locErr">{errs[0]}</span>}
+                          </td>
+                        </tr>
+                      )}
                     </Fragment>
                   );
                 })}
               </tbody>
               <tfoot>
-                <tr><td colSpan={2} className="l">TOTAL</td><td>{inr(total)}</td>
-                  {showPeople && <><td>{inr(peopleTotal)}</td>
-                    <td className={mismatched ? "neg" : "pos"}>{mismatched ? `${mismatched} center(s) off` : "✓ all add up"}</td></>}</tr>
+                <tr><td colSpan={2} className="l">TOTAL</td><td>{inr(total)}</td><td colSpan={4}></td></tr>
               </tfoot>
             </table>
           </div>
 
-          {editable && (
+          {pending.length > 0 && (
             <div className="adminBar">
-              <button type="button" className="primary" onClick={submit} disabled={saving || mismatched > 0 || missing > 0}>
-                {saving ? "Submitting…" : `Submit targets for ${label}`}
+              <button type="button" className="primary" disabled={!!busy || pending.some((l) => errorsFor(l.id).length > 0)}
+                onClick={() => save(pending.map((l) => l.id))}>
+                {busy === "all" ? "Saving…" : isOwner ? `Save all unsaved and changed (${pending.length})` : `Save all unsaved locations (${pending.length})`}
               </button>
               <span className="muted">
-                {missing > 0 ? `${missing} sales person(s) still need a target (0 is allowed). `
-                  : mismatched > 0 ? `${mismatched} center(s) don't add up yet. ` : ""}
-                One-time submission — centers and people cannot be edited afterwards.
+                {pending.some((l) => errorsFor(l.id).length > 0)
+                  ? `${pending.filter((l) => errorsFor(l.id).length > 0).length} location(s) need fixing first. `
+                  : ""}
+                {lockText}
               </span>
             </div>
           )}

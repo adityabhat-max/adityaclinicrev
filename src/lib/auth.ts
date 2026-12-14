@@ -2,7 +2,10 @@
  * Signed session cookie (HMAC-SHA256 via Web Crypto) — works in middleware (edge) and in Node routes.
  * Cookie value: base64url(JSON payload) + "." + base64url(signature).
  */
-export type Role = "admin" | "viewer";
+/** owner: can change every target, saved or not, any month (and everything the admin can do). */
+export type Role = "owner" | "admin" | "viewer";
+/** Owner and admin manage targets and splits; only the owner may change targets once a location is saved. */
+export const canManage = (role: Role) => role === "admin" || role === "owner";
 export interface Session { email: string; name: string; role: Role; exp: number }
 
 export const SESSION_COOKIE = "sd_session";
@@ -36,7 +39,7 @@ export async function verifySession(token: string | undefined | null): Promise<S
     if (!ok) return null;
     const s = JSON.parse(new TextDecoder().decode(fromB64url(body))) as Session;
     if (!s.exp || s.exp < Date.now() / 1000) return null;
-    if (s.role !== "admin" && s.role !== "viewer") return null;
+    if (s.role !== "owner" && s.role !== "admin" && s.role !== "viewer") return null;
     return s;
   } catch {
     return null;

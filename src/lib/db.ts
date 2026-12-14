@@ -1,9 +1,10 @@
 import "server-only";
 import postgres from "postgres";
 import { mergeRanges, type Range } from "./dates";
-import { INTERNAL_PATTERN, type SaleRow, type SplitLine } from "./report";
+import { INTERNAL_PATTERN, isSplittableType, type SaleRow, type SplitLine } from "./report";
 import { CENTERS, type CenterId } from "./centers";
-import { personKey } from "./targets";
+import { codeOf } from "./rosterCheck";
+import { duplicatePeople, nameKey, personKey, rosterPeople, type LocationPlan, type PersonTarget } from "./targets";
 
 // Direct Postgres connection: sales_dash is not exposed through the Supabase REST API.
 // Use the transaction pooler (port 6543); run the functions in Mumbai (vercel.json) next to the database.
@@ -36,6 +37,8 @@ async function read<T>(fn: (db: ReturnType<typeof postgres>) => Promise<T>): Pro
   try {
     return await attempt();
   } catch (e) {
+    // a parallel read that timed out threw the connection away under this one: just try again
+    if (e instanceof Error && /CONNECTION_(DESTROYED|ENDED|CLOSED)/.test(e.message)) return attempt();
     if (!(e instanceof QueryTimeout)) throw e;
     console.warn("DB query timed out — reconnecting and retrying once");
     const old = g.sql;
@@ -116,14 +119,94 @@ async function fetchTargetsUncached(month: string): Promise<Partial<Record<Cente
   return out;
 }
 
-/** Sales-person targets saved for a month, keyed by personKey(name). */
+/** Sales-person targets saved for a month, keyed by personKey(name) (display only on the dashboard). */
 export function fetchPersonTargets(month: string, opts: { fresh?: boolean } = {}): Promise<Record<string, number>> {
   const run = async () => {
-    const rows = await read((db) => db<{ sold_by: string; target: number }[]>`
-      select sold_by, target::float8 as target from sales_dash.targets where month = ${month}::date and sold_by is not null`);
-    return Object.fromEntries(rows.map((r) => [personKey(r.sold_by), r.target]));
+    const people = await fetchLocationPeople(month);
+    return Object.fromEntries(Object.values(people).flat().map((p) => [personKey(p.name.trim()), p.target]));
   };
   return opts.fresh ? run() : cached(`targets:people:${month}`, run);
+}
+
+const missingRelation = (e: unknown) => e instanceof Error && /relation .* does not exist/i.test(e.message);
+
+type Q = ReturnType<typeof postgres> | postgres.TransactionSql;
+
+/**
+ * Sales people with targets for a month, per location, in the order they were entered.
+ * New rows live in sales_dash.person_targets (with their location). Months saved before per-location saving
+ * kept people in sales_dash.targets without a location: those are placed by the roster.
+ */
+async function peopleOf(db: Q, month: string): Promise<Partial<Record<CenterId, PersonTarget[]>>> {
+  const out: Partial<Record<CenterId, PersonTarget[]>> = {};
+  const roster = rosterPeople();
+  for (const r of await db<{ sold_by: string; target: number }[]>`
+    select sold_by, target::float8 as target from sales_dash.targets
+    where month = ${month}::date and sold_by is not null order by sold_by`) {
+    // on the list → that location; otherwise the clinic code in brackets, e.g. "Ankit Mishra - (LUH)"
+    const at = roster.find((p) => personKey(p.name) === personKey(r.sold_by))?.center ?? codeOf(r.sold_by);
+    if (at) (out[at] ??= []).push({ name: r.sold_by, target: r.target });
+  }
+  try {
+    for (const r of await db<{ zenoti_name: string; name: string; target: number }[]>`
+      select c.zenoti_name, p.name, p.target::float8 as target
+      from sales_dash.person_targets p join sales_dash.centers c using (center_id)
+      where p.month = ${month}::date order by p.id`) {
+      const id = centerIdByZenoti(r.zenoti_name);
+      if (id) (out[id] ??= []).push({ name: r.name, target: r.target });
+    }
+  } catch (e) {
+    if (!missingRelation(e)) throw e; // table not created yet → only the older rows
+  }
+  return out;
+}
+
+export function fetchLocationPeople(month: string): Promise<Partial<Record<CenterId, PersonTarget[]>>> {
+  return read((db) => peopleOf(db, month));
+}
+
+export interface LocationSave { by: string; at: string }
+
+/** Who saved each location of a month, and when (per-location saves; older months: the whole-month submission). */
+export async function fetchLocationSaves(month: string): Promise<Partial<Record<CenterId, LocationSave>>> {
+  const out: Partial<Record<CenterId, LocationSave>> = {};
+  const whole = await fetchSubmission(month);
+  if (whole) for (const c of CENTERS) out[c.id] = { by: whole.submitted_by, at: whole.submitted_at };
+  try {
+    const rows = await read((db) => db<{ zenoti_name: string; saved_by: string; saved_at: string }[]>`
+      select c.zenoti_name, s.saved_by, s.saved_at::text as saved_at
+      from sales_dash.target_location_saves s join sales_dash.centers c using (center_id) where s.month = ${month}::date`);
+    for (const r of rows) {
+      const id = centerIdByZenoti(r.zenoti_name);
+      if (id) out[id] = { by: r.saved_by, at: r.saved_at };
+    }
+  } catch (e) {
+    if (!missingRelation(e)) throw e;
+  }
+  return out;
+}
+
+/**
+ * Every Zenoti "Sold By" name (for suggestions and the name check), and each name's sales in the month
+ * (packages, services, pre-paid and gift cards; internal adjustments excluded), keyed by nameKey. Display only.
+ */
+export function fetchSellerSales(month: string): Promise<{ names: string[]; sales: Record<string, number> }> {
+  return cached(`sellers:${month}`, () => read(async (db) => {
+    const all = await db<{ sold_by: string }[]>`
+      select distinct trim(sold_by) as sold_by from sales_dash.collections where coalesce(trim(sold_by), '') <> '' order by 1`;
+    const rows = await db<{ sold_by: string; item_type: string | null; collected: number }[]>`
+      select trim(sold_by) as sold_by, item_type, sum(coalesce(collected, 0))::float8 as collected
+      from sales_dash.collections
+      where sale_date >= ${month}::date and sale_date < (${month}::date + interval '1 month')
+        and coalesce(trim(sold_by), '') <> '' and not (coalesce(payment_type, '') ~* ${INTERNAL_PATTERN})
+      group by 1, 2`;
+    const names = new Map<string, string>();
+    for (const r of all) if (!names.has(nameKey(r.sold_by))) names.set(nameKey(r.sold_by), r.sold_by);
+    const sales: Record<string, number> = {};
+    for (const r of rows)
+      if (isSplittableType(r.item_type)) sales[nameKey(r.sold_by)] = (sales[nameKey(r.sold_by)] ?? 0) + r.collected;
+    return { names: [...names.values()], sales };
+  }));
 }
 
 /** Saved center targets for every month from `from` to `to` ("YYYY-MM-01"), keyed "YYYY-MM" → CenterId → target. */
@@ -149,8 +232,8 @@ export async function fetchTargetMonths(): Promise<string[]> {
 
 export class TargetsLockedError extends Error {}
 export class SetupMissingError extends Error {}
-/** The database still only accepts people listed in sales_dash.sales_owners (foreign key). */
-export class PeopleCheckError extends Error {}
+/** The same sales person is already under another location this month. */
+export class DuplicatePersonError extends Error {}
 
 export interface Submission { submitted_by: string; submitted_at: string }
 
@@ -167,42 +250,90 @@ export async function fetchSubmission(month: string): Promise<Submission | null>
 }
 
 /**
- * Submit center AND sales-person targets for a month — ONE time only, together, recording who and when.
- * The submission row (primary key = month) and plain INSERTs into sales_dash.targets (unique per
- * month+center and month+person) make a second submission fail and roll back. Give the app's DB role
- * INSERT but not UPDATE/DELETE so the database itself enforces the lock; the owner changes targets in Supabase.
+ * Save locations' targets (location target + its sales people) for a month, recording who and when.
+ *
+ * admin: a location can be saved ONCE — plain INSERTs, so the unique (month, location) index makes a second
+ *        save fail and roll back. After that it is locked.
+ * owner: may change any location, saved or not, in any month. The location's rows are replaced, and every
+ *        changed value is written to sales_dash.target_changes (old → new, who, when).
+ * All locations in one call are saved together or not at all.
  */
-export async function submitTargetsOnce(
-  month: string, targets: Record<CenterId, number>, people: Record<string, number>, submittedBy: string,
-): Promise<void> {
+export async function saveLocationTargets(month: string, plans: LocationPlan[], by: string, mode: "admin" | "owner"): Promise<void> {
   const db = sql();
-  const centers = await db<{ center_id: string; zenoti_name: string }[]>`select center_id, zenoti_name from sales_dash.centers`;
   try {
     await db.begin(async (tx) => {
-      const [{ n }] = await tx<{ n: number }[]>`
-        select count(*)::int n from sales_dash.targets where month = ${month}::date`;
-      if (n > 0) throw new TargetsLockedError("Targets for this month were already submitted");
-      await tx`insert into sales_dash.target_submissions (month, submitted_by, submitted_at) values (${month}::date, ${submittedBy}, now())`;
-      for (const [id, value] of Object.entries(targets) as [CenterId, number][]) {
-        const zen = CENTERS.find((c) => c.id === id)?.zenoti.toLowerCase();
-        const centerId = centers.find((c) => c.zenoti_name.toLowerCase() === zen)?.center_id;
-        if (!centerId) throw new Error(`Center ${id} not found in sales_dash.centers`);
-        await tx`insert into sales_dash.targets (month, center_id, sold_by, target) values (${month}::date, ${centerId}, null, ${value})`;
+      const centers = await tx<{ center_id: string; zenoti_name: string }[]>`select center_id, zenoti_name from sales_dash.centers`;
+      const dbId = (id: CenterId) => {
+        const zen = CENTERS.find((c) => c.id === id)!.zenoti.toLowerCase();
+        const found = centers.find((c) => c.zenoti_name.toLowerCase() === zen)?.center_id;
+        if (!found) throw new Error(`Center ${id} not found in sales_dash.centers`);
+        return found;
+      };
+      const before = await peopleOf(tx, month);
+      // the same person may only be under one location in a month
+      const ids = new Set(plans.map((p) => p.id));
+      const others = (Object.entries(before) as [CenterId, PersonTarget[]][])
+        .flatMap(([c, list]) => (ids.has(c) ? [] : list.map((p) => ({ name: p.name, center: c }))));
+      const dups = duplicatePeople(plans, others);
+      if (dups.length) throw new DuplicatePersonError(dups.join("; "));
+
+      for (const plan of plans) {
+        const cid = dbId(plan.id);
+        const addPeople = async () => {
+          for (const p of plan.people)
+            await tx`insert into sales_dash.person_targets (month, center_id, name, target)
+              values (${month}::date, ${cid}, ${p.name.trim()}, ${p.target})`;
+        };
+        if (mode === "admin") {
+          const [{ n }] = await tx<{ n: number }[]>`
+            select count(*)::int n from sales_dash.targets where month = ${month}::date and center_id = ${cid}`;
+          if (n > 0) throw new TargetsLockedError(CENTERS.find((c) => c.id === plan.id)!.name);
+          await tx`insert into sales_dash.targets (month, center_id, sold_by, target) values (${month}::date, ${cid}, null, ${plan.target})`;
+          await addPeople();
+          await tx`insert into sales_dash.target_location_saves (month, center_id, saved_by, saved_at)
+            values (${month}::date, ${cid}, ${by}, now())`;
+          continue;
+        }
+        // owner: log every difference, then replace the location's rows
+        const [old] = await tx<{ target: number }[]>`
+          select target::float8 as target from sales_dash.targets where month = ${month}::date and center_id = ${cid}`;
+        const oldPeople = before[plan.id] ?? [];
+        const log = async (name: string | null, from: number | null, to: number | null) => {
+          if (from === to) return;
+          await tx`insert into sales_dash.target_changes (month, center_id, name, old_target, new_target, changed_by, changed_at)
+            values (${month}::date, ${cid}, ${name}, ${from}, ${to}, ${by}, now())`;
+        };
+        await log(null, old?.target ?? null, plan.target);
+        for (const p of oldPeople) {
+          const now = plan.people.find((x) => nameKey(x.name) === nameKey(p.name));
+          await log(p.name, p.target, now ? now.target : null);
+        }
+        for (const p of plan.people)
+          if (!oldPeople.some((x) => nameKey(x.name) === nameKey(p.name))) await log(p.name.trim(), null, p.target);
+
+        await tx`delete from sales_dash.targets where month = ${month}::date and center_id = ${cid}`;
+        await tx`insert into sales_dash.targets (month, center_id, sold_by, target) values (${month}::date, ${cid}, null, ${plan.target})`;
+        await tx`delete from sales_dash.person_targets where month = ${month}::date and center_id = ${cid}`;
+        const legacy = oldPeople.map((p) => p.name); // older months: people rows without a location
+        if (legacy.length)
+          await tx`delete from sales_dash.targets where month = ${month}::date and center_id is null and sold_by in ${tx(legacy)}`;
+        await addPeople();
+        await tx`insert into sales_dash.target_location_saves (month, center_id, saved_by, saved_at)
+          values (${month}::date, ${cid}, ${by}, now())
+          on conflict (month, center_id) do update set saved_by = excluded.saved_by, saved_at = excluded.saved_at`;
       }
-      for (const [name, value] of Object.entries(people))
-        await tx`insert into sales_dash.targets (month, center_id, sold_by, target) values (${month}::date, null, ${name}, ${value})`;
     });
     clearCache("targets:");
   } catch (e) {
-    if (e instanceof TargetsLockedError) throw e;
-    if (e instanceof Error && /targets_sold_by_fkey|foreign key.*sold_by/i.test(e.message))
-      throw new PeopleCheckError("sales_dash.targets still requires people to be in sales_dash.sales_owners");
-    if (e instanceof Error && /duplicate key|unique/i.test(e.message)) throw new TargetsLockedError("Targets for this month were already submitted");
-    if (e instanceof Error && /target_submissions.*does not exist|relation .* does not exist/i.test(e.message))
-      throw new SetupMissingError("sales_dash.target_submissions has not been created yet");
+    if (e instanceof TargetsLockedError || e instanceof DuplicatePersonError) throw e;
+    if (e instanceof Error && /person_targets_uq/i.test(e.message))
+      throw new DuplicatePersonError("A sales person is listed under two locations this month");
+    if (e instanceof Error && /targets_center_uq|target_location_saves_pkey/i.test(e.message)) throw new TargetsLockedError("");
+    if (missingRelation(e)) throw new SetupMissingError("Per-location targets are not set up in the database yet");
     throw e;
   }
 }
+
 
 // ---------------------------------------------------------------- cross-branch 50/50 splits
 

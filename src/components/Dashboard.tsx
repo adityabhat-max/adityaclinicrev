@@ -6,7 +6,7 @@ import { ROSTER } from "@/lib/roster";
 import { dayLabel, rangeLabel, type Range } from "@/lib/dates";
 import type { Report } from "@/lib/report";
 import type { AutoAdded, Unplaced } from "@/lib/rosterCheck";
-import type { Role } from "@/lib/auth";
+import { canManage, type Role } from "@/lib/auth";
 import Tabs from "./Tabs";
 import { useStickyTable } from "./useStickyTable";
 import ThemeToggle from "./ThemeToggle";
@@ -177,7 +177,7 @@ export default function Dashboard({ initial, user }: {
       {data?.rosterError && (
         <p className="error">Could not read the Zenoti seller names — showing the fixed sales-owner list only (new sales people not included).</p>
       )}
-      {user.role === "admin" && (!!data?.autoAdded?.length || !!data?.unplaced?.length) && (
+      {canManage(user.role) && (!!data?.autoAdded?.length || !!data?.unplaced?.length) && (
         <details className="rosterAlert">
           <summary>
             {data.autoAdded?.length ? `${data.autoAdded.length} sales people added automatically from Zenoti` : ""}
