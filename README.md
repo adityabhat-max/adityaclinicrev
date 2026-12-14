@@ -125,6 +125,11 @@ grant usage on sequence sales_dash.person_targets_id_seq, sales_dash.target_chan
 -- the owner login replaces saved targets; the app only allows this for the owner, and logs it
 grant update, delete on sales_dash.targets, sales_dash.person_targets to dashboard_ro;
 grant update on sales_dash.target_location_saves to dashboard_ro;
+
+-- Supabase turns on row-level security for new tables: let the app's role through (same as invoice_splits)
+create policy dashboard_app on sales_dash.person_targets        for all to dashboard_ro using (true) with check (true);
+create policy dashboard_app on sales_dash.target_location_saves for all to dashboard_ro using (true) with check (true);
+create policy dashboard_app on sales_dash.target_changes        for all to dashboard_ro using (true) with check (true);
 ```
 Until this is run, the Targets page still opens but saving says "not set up", and the dashboard is unaffected.
 
