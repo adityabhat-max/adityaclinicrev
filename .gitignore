@@ -17,3 +17,6 @@ next-env.d.ts
 # local editor settings
 .vscode/
 *.xlsx
+
+# Zenoti webhook / data dumps (client personal data) — never commit
+ZTR*.json
