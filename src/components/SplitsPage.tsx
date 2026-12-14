@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Tabs from "./Tabs";
+import AppHeader from "./AppHeader";
 import { useStickyTable } from "./useStickyTable";
-import ThemeToggle from "./ThemeToggle";
 import { CENTERS, type CenterId } from "@/lib/centers";
 import { personKey, rosterPeople, type RosterPerson } from "@/lib/targets";
 import { canManage, type Role } from "@/lib/auth";
@@ -128,24 +127,12 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
     setDone(`Split of invoice ${s.invoice_no} cancelled.`); loadLog();
   }
 
-  const logout = async () => { await fetch("/api/auth/logout", { method: "POST" }); window.location.href = "/login"; };
   const canCancel = (s: Split) => isAdmin && !s.cancelled_at;
 
   return (
     <main>
-      <header className="top">
-        <h1>Splits &amp; moves</h1>
-        <span className="muted topRight"><ThemeToggle /><button type="button" className="link" onClick={logout}>Log out</button></span>
-      </header>
-
-      <section className="filters">
-        <div className="monthTag">When a client is handled by someone other than their primary employee (the seller) — at another clinic or the same one — the two share the invoice 50/50.</div>
-        <Tabs active="splits" role={user.role} />
-      </section>
-
-      <p className="status">
-        <span className="who">{user.name} <span className={`badge ${user.role}`}>{user.role.toUpperCase()}</span></span>
-      </p>
+      <AppHeader title="Splits & moves" active="splits" user={user}
+        subtitle="When a client is handled by someone other than their primary employee (the seller), the two share the invoice 50/50." />
 
       {loadErr && <p className="error">{loadErr}</p>}
       {!setup && <p className="lockNote">Splits are not set up in the database yet. The dashboard is unaffected. (Owner: run the setup SQL from the README.)</p>}
@@ -239,7 +226,7 @@ export default function SplitsPage({ user, people }: { user: { name: string; rol
         </section>
       )}
 
-      <h2 className="formTitle">Split log</h2>
+      <div className="sectionBar"><h2>Split log</h2></div>
       {setup && !log.length && !loadErr && <p className="muted">No splits yet.</p>}
       {log.length > 0 && (
         <div className="tableWrap" ref={tableRef}>

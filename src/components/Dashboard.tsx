@@ -7,9 +7,8 @@ import { dayLabel, rangeLabel, type Range } from "@/lib/dates";
 import type { Report } from "@/lib/report";
 import type { AutoAdded, Unplaced } from "@/lib/rosterCheck";
 import { canManage, type Role } from "@/lib/auth";
-import Tabs from "./Tabs";
+import AppHeader from "./AppHeader";
 import { useStickyTable } from "./useStickyTable";
-import ThemeToggle from "./ThemeToggle";
 
 interface Payload {
   current: Range; comparison: Range; yesterday: string; generatedAt: string; report: Report; error?: string;
@@ -99,40 +98,31 @@ export default function Dashboard({ initial, user }: {
   const toggleCenter = (id: CenterId) =>
     setCenters((cs) => (cs.includes(id) ? cs.filter((c) => c !== id) : [...cs, id]));
 
-  const logout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
-    window.location.href = "/login";
-  };
-
   const fresh = data?.freshness;
   const lastSync = fresh?.last_successful_sync;
   const stale = !!lastSync && Date.now() - new Date(lastSync).getTime() > 2 * 3600_000;
 
   return (
     <main>
-      <header className="top">
-        <h1>Sales Performance Dashboard{curL && ` — ${curL}`}</h1>
-        <span className="muted topRight">
-          {loading ? "Refreshing…" : data ? `Updated ${new Date(data.generatedAt).toLocaleTimeString("en-IN")}` : ""}
-          <ThemeToggle />
-          <button type="button" className="link" onClick={logout}>Log out</button>
-        </span>
-      </header>
+      <AppHeader title="Sales Performance" subtitle={curL ? `Center-wise sales vs target · ${curL}` : "Center-wise sales vs target"}
+        active="dashboard" user={user}
+        extra={loading ? "Refreshing…" : data ? `Updated ${new Date(data.generatedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : ""} />
 
       <section className="filters">
-        <label>Current period
+        <label className="field">Current period
           <span className="pair">
             <input type="date" value={current.from} onChange={(e) => setCurrent({ ...current, from: e.target.value })} />
             <input type="date" value={current.to} onChange={(e) => setCurrent({ ...current, to: e.target.value })} />
           </span>
         </label>
-        <label>Compare with
+        <label className="field">Compare with
           <span className="pair">
             <input type="date" value={comparison.from} onChange={(e) => setComparison({ ...comparison, from: e.target.value })} />
             <input type="date" value={comparison.to} onChange={(e) => setComparison({ ...comparison, to: e.target.value })} />
           </span>
         </label>
-        <div className="multi" ref={centersRef}>
+        <div className="field multi" ref={centersRef}>
+          <span>Centers</span>
           <button type="button" className="multiBtn" aria-expanded={centersOpen} onClick={() => setCentersOpen((o) => !o)}>
             {centers.length ? `${centers.length} center(s)` : "All centers"} ▾
           </button>
@@ -150,13 +140,12 @@ export default function Dashboard({ initial, user }: {
             </div>
           )}
         </div>
-        <label>Sales owner
+        <label className="field">Sales owner
           <select value={owner} onChange={(e) => setOwner(e.target.value)}>
             <option value="">Everyone</option>
             {ownerOptions.map(({ n, id }) => <option key={n} value={n}>{n} · {id}</option>)}
           </select>
         </label>
-        <Tabs active="dashboard" role={user.role} />
       </section>
 
       <p className="status">
@@ -165,10 +154,8 @@ export default function Dashboard({ initial, user }: {
             Zenoti data through {dayLabel(fresh.data_through.slice(0, 10))}
             {lastSync && ` · last sync ${new Date(lastSync).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}`}
             {stale && " — sync looks stalled, numbers may be incomplete"}
-            {" · "}
           </span>
         )}
-        <span className="who">{user.name} <span className={`badge ${user.role}`}>{user.role.toUpperCase()}</span></span>
         {!!data?.splitCount && (
           <a className="splitNote muted" href="/splits">Includes {data.splitCount} cross-branch 50/50 split{data.splitCount > 1 ? "s" : ""}</a>
         )}

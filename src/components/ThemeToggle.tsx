@@ -36,7 +36,7 @@ export default function ThemeToggle({ className = "" }: { className?: string }) 
   return (
     <button type="button" className={`themeToggle ${className}`} onClick={toggle}
       aria-label={theme ? `Switch to ${label.toLowerCase()}` : "Switch theme"} title={theme ? `Switch to ${label.toLowerCase()}` : undefined}>
-      <span aria-hidden>{theme === "dark" ? "☀️" : "🌙"}</span>{theme ? label : "Theme"}
+      <span aria-hidden>{theme === "dark" ? "☀️" : "🌙"}</span><span className="themeLabel">{theme ? label : "Theme"}</span>
     </button>
   );
 }

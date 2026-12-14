@@ -1,10 +1,9 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Tabs from "./Tabs";
 import { useStickyTable } from "./useStickyTable";
 import YearTargets from "./YearTargets";
-import ThemeToggle from "./ThemeToggle";
+import AppHeader from "./AppHeader";
 import type { CenterId } from "@/lib/centers";
 import { monthLabel } from "@/lib/dates";
 import { locationErrors, nameKey, type LocationPlan, type PersonTarget } from "@/lib/targets";
@@ -117,8 +116,6 @@ export default function TargetsEditor({ user, months: initialMonths }: { user: {
     setRefreshKey((k) => k + 1); // year table picks up the change
   }
 
-  const logout = async () => { await fetch("/api/auth/logout", { method: "POST" }); window.location.href = "/login"; };
-
   const input = (value: string, onChange: (v: string) => void, aria: string, bad = false) => (
     <input className={`targetInput${bad ? " bad" : ""}`} inputMode="numeric" value={value} placeholder="0"
       onChange={(e) => onChange(e.target.value)} aria-label={aria} />
@@ -141,29 +138,20 @@ export default function TargetsEditor({ user, months: initialMonths }: { user: {
 
   return (
     <main>
-      <header className="top">
-        <h1>Monthly Targets</h1>
-        <span className="muted topRight"><ThemeToggle /><button type="button" className="link" onClick={logout}>Log out</button></span>
-      </header>
+      <AppHeader title="Monthly Targets" subtitle="Location and sales-person targets" active="targets" user={user} />
 
-      <section className="filters">
+      <YearTargets refreshKey={refreshKey} />
+
+      <div className="sectionBar">
+        <h2>{label} · targets by location</h2>
         {isOwner && data ? (
-          <label className="monthTag">Month
+          <label className="field inline">Month
             <select value={month} onChange={(e) => setMonth(e.target.value)} disabled={loading || !!busy}>
               {data.months.map((m) => <option key={m} value={m}>{monthLabel(`${m}-01`)}</option>)}
             </select>
           </label>
-        ) : <div className="monthTag">Editable month<b>{label}</b></div>}
-        <Tabs active="targets" role={user.role} />
-      </section>
-
-      <p className="status">
-        <span className="who">{user.name} <span className={`badge ${user.role}`}>{user.role.toUpperCase()}</span></span>
-      </p>
-
-      <YearTargets refreshKey={refreshKey} />
-
-      <h2 className="formTitle">{label} — targets by location</h2>
+        ) : <span className="muted">Only the present month can be edited</span>}
+      </div>
       {loading && <p className="muted">Loading…</p>}
       {error && <p className="error">{error}</p>}
       {done && <p className="pos">{done}</p>}

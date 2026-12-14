@@ -66,9 +66,10 @@ export function mergeRanges(ranges: Range[]): Range[] {
 }
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "Nov - 26" */
-export const monthLabel = (d: ISODate) => { const [y, m] = parts(d); return `${MON[m - 1]} - ${String(y).slice(2)}`; };
-/** "15,Nov,2026" — same as the sheet's TEXT(TODAY()-1,"DD,MMM,YYYY") */
-export const dayLabel = (d: ISODate) => { const [y, m, day] = parts(d); return `${String(day).padStart(2, "0")},${MON[m - 1]},${y}`; };
+/** "Nov 2026" */
+export const monthLabel = (d: ISODate) => { const [y, m] = parts(d); return `${MON[m - 1]} ${y}`; };
+/** "15 Nov 2026" */
+export const dayLabel = (d: ISODate) => { const [y, m, day] = parts(d); return `${day} ${MON[m - 1]} ${y}`; };
 export const rangeLabel = (r: Range) =>
-  r.from.slice(0, 7) === r.to.slice(0, 7) && r.from.endsWith("-01") ? monthLabel(r.from) : `${r.from} → ${r.to}`;
+  r.from.slice(0, 7) === r.to.slice(0, 7) && r.from.endsWith("-01") ? monthLabel(r.from)
+    : r.from.slice(0, 4) === r.to.slice(0, 4) ? `${dayLabel(r.from).replace(/ \d{4}$/, "")} – ${dayLabel(r.to)}` : `${dayLabel(r.from)} – ${dayLabel(r.to)}`;
